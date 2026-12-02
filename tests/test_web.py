@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from pocket_libre.commands import Recording
 from pocket_libre.web import app as webapp
 
 
@@ -327,3 +328,44 @@ def test_chat_without_a_model_says_how_to_add_one(client, monkeypatch):
     r = client.post("/api/chat/2026-03-28/20260328001919", json={"message": "hi"})
     assert r.status_code == 400
     assert "local model" in r.json()["detail"]
+
+
+class CutShortPocket:
+    """A device whose transfer of a 4-second recording stops at 60 of the
+    100 bytes it announces."""
+
+    recording = Recording("2026-11-20", "20261120202540", 4)
+
+    def __init__(self, address):
+        self._disconnected = False
+        self.last_expected_size = 0
+        self.last_received_size = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def authenticate(self, key):
+        return True
+
+    async def list_files(self, date):
+        return [self.recording]
+
+    async def list_all_recordings(self):
+        return [self.recording]
+
+    async def download_ble(self, recording, progress_callback=None):
+        self.last_expected_size, self.last_received_size = 100, 60
+        return b"\xff\xf3" + b"\x00" * 58
+
+
+@pytest.mark.parametrize("path", ["/api/download/2026-11-20/20261120202540",
+                                  "/api/sync-all"])
+def test_a_transfer_cut_short_is_reported_and_not_saved(client, out_root, monkeypatch, path):
+    monkeypatch.setattr(webapp, "PocketCommander", CutShortPocket)
+    monkeypatch.setattr(webapp, "_require_device", lambda config: ("address", "key"))
+    body = client.get(path).text
+    assert "Incomplete transfer: 60 of 100 bytes" in body
+    assert not (out_root / "2026-11-20" / "20261120202540.mp3").exists()

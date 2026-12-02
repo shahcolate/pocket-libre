@@ -46,6 +46,18 @@ async def _find_recording(cmd, date: str, timestamp: str) -> Recording:
     )
 
 
+def _cut_short(cmd) -> str | None:
+    """Why the last download_ble() is incomplete, or None if it isn't: the link
+    dropped, or fewer bytes arrived than the device announced. A file that is
+    cut short isn't saved, so it isn't transcribed; the next sync tries again."""
+    if cmd._disconnected:
+        return "The connection dropped during the transfer. Try again."
+    if cmd.last_received_size < cmd.last_expected_size:
+        return (f"Incomplete transfer: {cmd.last_received_size:,} of "
+                f"{cmd.last_expected_size:,} bytes. Try again.")
+    return None
+
+
 def _save_web_download(cmd, recording: Recording, path: Path, data: bytes) -> bytes:
     expected_size = cmd.last_expected_size
     received_size = getattr(cmd, "last_received_size", len(data))
@@ -304,6 +316,9 @@ async def download_recording(date: str, timestamp: str):
                     if not data:
                         yield _sse({"step": "error", "message": "No data received."})
                         return
+                    if problem := _cut_short(cmd):
+                        yield _sse({"step": "error", "message": problem})
+                        return
 
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     data = _save_web_download(cmd, rec, out_path, data)
@@ -376,6 +391,9 @@ async def process_recording(date: str, timestamp: str):
                         data = task.result()
                         if not data:
                             yield _sse({"step": "error", "message": "No data received."})
+                            return
+                        if problem := _cut_short(cmd):
+                            yield _sse({"step": "error", "message": problem})
                             return
 
                         data = _save_web_download(cmd, rec, audio_path, data)
@@ -516,6 +534,11 @@ async def sync_all():
 
                             if not data:
                                 yield _sse({"step": "error", "message": f"Empty download for {rec.timestamp}"})
+                                continue
+                            if problem := _cut_short(cmd):
+                                yield _sse({"step": "error", "message": f"{rec.timestamp}: {problem}"})
+                                if cmd._disconnected:
+                                    break
                                 continue
 
                             data = _save_web_download(cmd, rec, audio_path, data)
