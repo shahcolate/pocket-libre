@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`delete --downloaded` kept recordings downloaded with the web UI.** The
+  web UI's download, process and sync saved the file without the record of a
+  checked download that `delete` relies on. They now save it the way the
+  command line does, with the length the device lists, and sync downloads
+  again a copy marked unverified
+  ([#46](https://github.com/shahcolate/pocket-libre/issues/46), fixed by
+  [@Adventurousdonut](https://github.com/Adventurousdonut) in
+  [#47](https://github.com/shahcolate/pocket-libre/pull/47)). A transfer cut
+  short is reported and not saved, so it isn't transcribed. Copies the web UI
+  saved before this fix still don't count: delete those recordings one at a
+  time with `delete --date … --timestamp …`, or remove the local copy and sync
+  again.
+
 ## [1.3.0] — 2026-11-16
 
 Summaries, analyses, chat and speaker labels can run on a model on your own

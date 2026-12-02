@@ -217,9 +217,9 @@ play the recording from that moment.
 has a complete copy on your disk, and keeps everything else. Deleting can't be
 undone, so "complete" is strict: the copy must be exactly the size the device
 announced when it was downloaded, and the device must still list the recording
-with the same length. Copies from older versions of pocket-libre, or from the
-web UI, don't count and are kept. It lists what it will delete and asks first
-(`--yes` skips the question).
+with the same length. Copies from older versions of pocket-libre, including
+web UI downloads from before the fix for #46, don't count and are kept. It
+lists what it will delete and asks first (`--yes` skips the question).
 
 `sync`, `download-all` and `wifi-transfer` take `--delete-after` to do the same
 once they finish. To delete one recording, use
