@@ -20,6 +20,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   saved before this fix still don't count: delete those recordings one at a
   time with `delete --date … --timestamp …`, or remove the local copy and sync
   again.
+- Recording lists in `list` and the web UI no longer repeat each entry multiple
+  times (observed on firmware 1.8.9) or truncate mid-stream on devices 
+  with many recording dates. `list_dirs` now waits for the terminating
+  `MCU&DIRS_SUM` message, `list` and `list_all_recordings` use 
+  `list_files_complete`, and `MCU&DIRS` / `MCU&F` entries are deduplicated.
 
 ## [1.3.0] — 2026-11-16
 

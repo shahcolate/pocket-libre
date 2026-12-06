@@ -559,9 +559,22 @@ class PocketCommander:
     # ── File Listing ─────────────────────────────
 
     async def list_dirs(self) -> list[str]:
-        """List recording dates on device. Returns ['2026-03-26', '2026-03-27', ...]."""
-        responses = await self._send("LIST_DIRS")
-        return [d for d in self._parse_response(responses, "DIRS") if is_safe_id(d)]
+        """List recording dates on device. Returns ['2026-03-26', '2026-03-27', ...].
+
+        Waits for the terminating MCU&DIRS_SUM&<count> message rather than
+        relying on _send()'s inter-packet idle gap, which can cut off long
+        directory listings mid-stream on firmware 1.8.9 (where each MCU&DIRS
+        entry is emitted twice).
+        """
+        since = await self.send_nowait("LIST_DIRS")
+        summary = await self.wait_for_message("DIRS_SUM", since, timeout=10.0)
+        if summary is not None:
+            responses = [msg for _, msg in self.messages[since:]]
+        else:
+            responses = list(self._responses)
+        return list(
+            dict.fromkeys(d for d in self._parse_response(responses, "DIRS") if is_safe_id(d))
+        )
 
     async def list_files(self, date: str) -> list[Recording]:
         """List recordings for a date. Returns list of Recording objects."""
@@ -595,6 +608,7 @@ class PocketCommander:
         rather than silently shorter.
         """
         recordings = []
+        seen: set[tuple[str, str]] = set()
         well_formed = 0
         count = None
         for r in responses:
@@ -619,8 +633,12 @@ class PocketCommander:
                 )
                 continue
             duration_s = int(parts[4]) if parts[4].isdigit() else 0
-            recordings.append(Recording(rec_date, timestamp, duration_s))
-        return recordings, count == well_formed
+            key = (rec_date, timestamp)
+            if key not in seen:
+                seen.add(key)
+                recordings.append(Recording(rec_date, timestamp, duration_s))
+        complete = count is not None and count in (well_formed, len(recordings))
+        return recordings, complete
 
     async def list_all_recordings(self) -> list[Recording]:
         """List all recordings across all dates, oldest first.
@@ -631,7 +649,9 @@ class PocketCommander:
         dirs = await self.list_dirs()
         all_recs = []
         for d in dirs:
-            recs = await self.list_files(d)
+            recs = await self.list_files_complete(d)
+            if recs is None:
+                recs = await self.list_files(d)
             all_recs.extend(recs)
             # Brief pause between directory listings to avoid overwhelming device MCU
             if len(dirs) > 1:
