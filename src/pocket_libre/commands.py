@@ -59,6 +59,25 @@ def split_messages(text: str) -> list[str]:
     return [p.strip() for p in re.split(r"(?=MCU&)", text) if p.strip()]
 
 
+DEVICE_STATES: dict[int, str] = {
+    0: "Idle",
+    1: "Recording",
+    2: "Paused",
+}
+
+RECORDING_MODES: dict[str, str] = {
+    "CON": "Conversation",
+    "CALL": "Call",
+}
+
+
+@dataclass
+class ActiveRecording:
+    """An in-progress recording reported by MCU&RT or MCU&STA."""
+    name: str
+    elapsed_s: int | None = None
+
+
 @dataclass
 class Recording:
     """A recording stored on the device."""
@@ -521,10 +540,67 @@ class PocketCommander:
         return 0, 0
 
     async def get_state(self) -> int:
-        """0 = idle, other values TBD."""
+        """0 = idle, 1 = recording, 2 = paused, -1 = unknown."""
         responses = await self._send("STE")
         vals = self._parse_response(responses, "STE")
-        return int(vals[0]) if vals else -1
+        return int(vals[0]) if vals and vals[0].strip().isdigit() else -1
+
+    async def get_recording_mode(self) -> str | None:
+        """Side-switch position: 'CON' (conversation) or 'CALL' (phone call), or None."""
+        responses = await self._send("REC&SECEN")
+        vals = self._parse_response(responses, "REC")
+        for val in reversed(vals):
+            mode = val.strip()
+            if mode in RECORDING_MODES:
+                return mode
+        return None
+
+    @property
+    def active_recording(self) -> ActiveRecording | None:
+        """Latest in-progress recording seen on this connection (from MCU&RT or MCU&STA).
+
+        Returns None if no active recording was announced or MCU&STO arrived after it.
+        """
+        active: ActiveRecording | None = None
+        for _, msg in self.messages:
+            if msg == f"{RSP_PREFIX}STO":
+                active = None
+            elif msg.startswith(f"{RSP_PREFIX}RT&"):
+                parts = msg[len(f"{RSP_PREFIX}RT&"):].split("&")
+                if len(parts) == 2 and is_safe_id(parts[0]) and parts[1].strip().isdigit():
+                    active = ActiveRecording(name=parts[0], elapsed_s=int(parts[1].strip()))
+            elif msg.startswith(f"{RSP_PREFIX}STA&"):
+                name = msg[len(f"{RSP_PREFIX}STA&"):].strip()
+                if is_safe_id(name):
+                    active = ActiveRecording(name=name, elapsed_s=None)
+        return active
+
+    # ── Recording Control ────────────────────────
+
+    async def start_recording(self) -> str | None:
+        """Start a recording remotely (APP&STA). Returns the recording name, or None."""
+        responses = await self._send("STA")
+        vals = self._parse_response(responses, "STA")
+        for val in reversed(vals):
+            name = val.strip()
+            if is_safe_id(name):
+                return name
+        return None
+
+    async def pause_recording(self) -> bool:
+        """Pause an active recording (APP&PAU). True if MCU&PAU arrived."""
+        responses = await self._send("PAU")
+        return any(r == f"{RSP_PREFIX}PAU" for r in responses)
+
+    async def resume_recording(self) -> bool:
+        """Resume a paused recording (APP&RESU). True if MCU&RESU arrived."""
+        responses = await self._send("RESU")
+        return any(r == f"{RSP_PREFIX}RESU" for r in responses)
+
+    async def stop_recording(self) -> bool:
+        """Stop an active recording (APP&STO). True if MCU&STO arrived."""
+        responses = await self._send("STO")
+        return any(r == f"{RSP_PREFIX}STO" for r in responses)
 
     async def set_time(self, when: datetime | None = None) -> bool:
         """Set the device clock to `when` (default: now), sent in UTC.

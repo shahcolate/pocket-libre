@@ -369,3 +369,95 @@ def test_a_transfer_cut_short_is_reported_and_not_saved(client, out_root, monkey
     body = client.get(path).text
     assert "Incomplete transfer: 60 of 100 bytes" in body
     assert not (out_root / "2026-11-20" / "20261120202540.mp3").exists()
+
+
+class RecordingControlPocket:
+    """Fake device for /api/device/status and /api/device/record/{action}."""
+
+    def __init__(self, address):
+        from pocket_libre.commands import ActiveRecording
+
+        self.state = 2
+        self.active_recording = ActiveRecording(name="PH261207223429", elapsed_s=28)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def authenticate(self, key):
+        return True
+
+    async def get_battery(self):
+        return 92
+
+    async def get_firmware(self):
+        return "1.8"
+
+    async def get_storage(self):
+        return 2, 59636
+
+    async def get_state(self):
+        return self.state
+
+    async def get_recording_mode(self):
+        return "CALL"
+
+    async def set_time(self):
+        return True
+
+    async def start_recording(self):
+        self.state = 1
+        return "PH261207223500"
+
+    async def pause_recording(self):
+        self.state = 2
+        return True
+
+    async def resume_recording(self):
+        self.state = 1
+        return True
+
+    async def stop_recording(self):
+        self.state = 0
+        return True
+
+
+def test_device_status_includes_paused_mode_and_active(client, monkeypatch):
+    monkeypatch.setattr(webapp, "PocketCommander", RecordingControlPocket)
+    monkeypatch.setattr(webapp, "_require_device", lambda config: ("address", "key"))
+    r = client.get("/api/device/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["state"] == 2
+    assert body["state_name"] == "Paused"
+    assert body["recording_mode"] == "CALL"
+    assert body["recording_mode_name"] == "Call"
+    assert body["active_recording"] == {"name": "PH261207223429", "elapsed_s": 28}
+
+
+@pytest.mark.parametrize(
+    "action, expected_state, expected_name",
+    [
+        ("start", "Recording", "PH261207223500"),
+        ("pause", "Paused", None),
+        ("resume", "Recording", None),
+        ("stop", "Idle", None),
+    ],
+)
+def test_device_record_actions(client, monkeypatch, action, expected_state, expected_name):
+    monkeypatch.setattr(webapp, "PocketCommander", RecordingControlPocket)
+    monkeypatch.setattr(webapp, "_require_device", lambda config: ("address", "key"))
+    r = client.post(f"/api/device/record/{action}")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["action"] == action
+    assert body["state_name"] == expected_state
+    assert body["recording"] == expected_name
+
+
+def test_device_record_rejects_invalid_action(client):
+    r = client.post("/api/device/record/rewind")
+    assert r.status_code == 400

@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Remote recording control and live state inspection (`record`).** Added
+  `pocket-libre record [start|pause|resume|stop|status]`, corresponding
+  `PocketCommander` methods (`start_recording`, `pause_recording`,
+  `resume_recording`, `stop_recording`, `get_recording_mode`, and
+  `active_recording` for mid-recording `MCU&RT` reconnects), and
+  `POST /api/device/record/{action}`. `status` and `/api/device/status` now
+  also report the `Paused` state (`MCU&STE&2`), the side-switch mode
+  (`Conversation` / `Call`), and any active recording.
+
 ### Fixed
 
 - **`delete --downloaded` kept recordings downloaded with the web UI.** The

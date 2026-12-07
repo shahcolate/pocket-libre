@@ -11,7 +11,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from pocket_libre.capture import capture_audio
-from pocket_libre.commands import PocketCommander, Recording
+from pocket_libre.commands import DEVICE_STATES, RECORDING_MODES, PocketCommander, Recording
 from pocket_libre.config import (
     CONFIG_FILE,
     get,
@@ -412,16 +412,25 @@ def status(ctx, address: str | None, session_key: str | None):
             firmware = await cmd.get_firmware()
             used, total = await cmd.get_storage()
             state = await cmd.get_state()
+            mode = await cmd.get_recording_mode()
             await cmd.set_time()
 
-            state_names = {0: "Idle", 1: "Recording"}
             pct = 100 * used // total if total > 0 else 0
+            lines = [
+                f"[bold]Battery:[/bold] {battery}%",
+                f"[bold]Firmware:[/bold] {firmware}",
+                f"[bold]Storage:[/bold] {used:,} / {total:,} MB ({pct}% used)",
+                f"[bold]State:[/bold] {DEVICE_STATES.get(state, f'Unknown ({state})')}",
+            ]
+            if mode:
+                lines.append(f"[bold]Mode:[/bold] {RECORDING_MODES.get(mode, mode)}")
+            active = cmd.active_recording
+            if active:
+                elapsed = f" ({active.elapsed_s}s)" if active.elapsed_s is not None else ""
+                lines.append(f"[bold]Active:[/bold] {escape(active.name)}{elapsed}")
+            lines.append("[bold]Time:[/bold] Synced to host")
             console.print(Panel(
-                f"[bold]Battery:[/bold] {battery}%\n"
-                f"[bold]Firmware:[/bold] {firmware}\n"
-                f"[bold]Storage:[/bold] {used:,} / {total:,} MB ({pct}% used)\n"
-                f"[bold]State:[/bold] {state_names.get(state, f'Unknown ({state})')}\n"
-                f"[bold]Time:[/bold] Synced to host",
+                "\n".join(lines),
                 title="Pocket Status",
                 border_style="cyan",
             ))
@@ -657,6 +666,64 @@ def usb(ctx, mode: str, address: str | None, session_key: str | None):
             if mode != "status" and state != (mode == "on"):
                 console.print(f"[red]Device did not switch USB {mode}.[/red]")
                 raise SystemExit(1)
+
+    asyncio.run(_run())
+
+
+@cli.command()
+@click.argument(
+    "action",
+    required=False,
+    type=click.Choice(["start", "pause", "resume", "stop", "status"]),
+    default="status",
+)
+@click.option("--address", default=None, help="BLE address of your Pocket device.")
+@click.option("--key", "session_key", default=None, help="Session key for authentication.")
+@click.pass_context
+def record(ctx, action: str, address: str | None, session_key: str | None):
+    """Control or inspect recording on the Pocket (start, pause, resume, stop, status)."""
+    config = ctx.obj["config"]
+    address = _require_address(address, config)
+    session_key = _require_session_key(session_key, config)
+
+    async def _run():
+        async with PocketCommander(address) as cmd:
+            console.print("[dim]Authenticating...[/dim]")
+            if not await cmd.authenticate(session_key):
+                console.print("[red]Authentication failed.[/red]")
+                raise SystemExit(1)
+
+            if action == "start":
+                name = await cmd.start_recording()
+                if not name:
+                    console.print("[red]Device did not start recording.[/red]")
+                    raise SystemExit(1)
+                console.print(f"[green]Recording started:[/green] {escape(name)}")
+            elif action == "pause":
+                if not await cmd.pause_recording():
+                    console.print("[red]Device did not pause recording.[/red]")
+                    raise SystemExit(1)
+                console.print("[yellow]Recording paused.[/yellow]")
+            elif action == "resume":
+                if not await cmd.resume_recording():
+                    console.print("[red]Device did not resume recording.[/red]")
+                    raise SystemExit(1)
+                console.print("[green]Recording resumed.[/green]")
+            elif action == "stop":
+                if not await cmd.stop_recording():
+                    console.print("[yellow]Device did not confirm stop (already idle?).[/yellow]")
+                    raise SystemExit(1)
+                console.print("[green]Recording stopped.[/green]")
+            else:
+                state = await cmd.get_state()
+                mode = await cmd.get_recording_mode()
+                console.print(f"[bold]State:[/bold] {DEVICE_STATES.get(state, f'Unknown ({state})')}")
+                if mode:
+                    console.print(f"[bold]Mode:[/bold] {RECORDING_MODES.get(mode, mode)}")
+                active = cmd.active_recording
+                if active:
+                    elapsed = f" ({active.elapsed_s}s)" if active.elapsed_s is not None else ""
+                    console.print(f"[bold]Active:[/bold] {escape(active.name)}{elapsed}")
 
     asyncio.run(_run())
 
