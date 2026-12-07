@@ -116,65 +116,88 @@ exists too: after it the device still accepted only its old key.
 | `APP&FW` | `MCU&FW&1.3.3` | Firmware version |
 | `APP&WF` | `MCU&WF&V6` | WiFi firmware version |
 | `APP&SPACE` | `MCU&SPA&060846&061032` | Storage free & total (MB) |
-| `APP&STE` | `MCU&STE&0` | Device state (0=idle) |
+| `APP&STE` | `MCU&STE&<0\|1\|2>` | Device state (`0`=idle, `1`=recording, `2`=paused) |
 | `APP&T&YYYYMMDDHHmmss` | `MCU&T&OK` | Set device clock (the vendor app sends UTC) |
-| `APP&REC&SECEN` | `MCU&REC&CON` | Probably the side-switch position (inferred: only `CON` seen; see [Recording events](#recording-events)) |
+| `APP&REC&SECEN` | `MCU&REC&<CON\|CALL>` | Current side-switch position (see [Recording events](#recording-events)) |
 | `APP&MAC` | `MCU&MAC&<12 hex digits>` | Device MAC |
 | `APP&GET&USB` | `MCU&USB&<0\|1>` | USB mass storage state; see [USB Mass Storage](#usb-mass-storage) |
 | `APP&WPING` | `MCU&WPING` | Heartbeat while the WiFi AP is up |
+| `APP&VER` | `MCU&UNKNOWN` | Probed by the vendor app on connect; unsupported on firmware 1.8 |
+| `APP&FEAT` | `MCU&UNKNOWN` | Probed by the vendor app on connect; unsupported on firmware 1.8 |
 
 On connect, the vendor app (1.8) sends `SK`, then `BAT`, `FW`, `GET&USB`, `MAC`,
-`SPACE` and `WF` (several of them twice), `REC&SECEN`, `T&<UTC time>` and
-`STE`. It lists recordings with `APP&LIST&<date>` for each of the last seven
-days and the next two, not with `LIST_DIRS`, and then fetches new recordings
-over BLE in the background.
+`SPACE` and `WF` (several of them twice), `REC&SECEN`, `T&<UTC time>`, `STE`,
+`VER`, and `FEAT`. While connected, it polls `APP&BAT` every 30 seconds. It
+lists recordings with `APP&LIST_DIRS` / `APP&LIST&<date>` (or `APP&LIST&<date>`
+for the last seven days and next two), and fetches new recordings over BLE in
+the background.
 
 Other commands named in the vendor app, not exercised here: `WIFID`, `WIFIE`,
 `WIFIM&<n>` (switch the WiFi module between AP and client mode), `WIFIX`,
 `WIFIJ`/`WIFIL`/`WSCAN`/`WIFIP`/`UPL`/`AUTOUP`/`SYNC`/`SCHED` (home-WiFi
-upload), `OTA`/`WOTA` (firmware updates), `D&` (delete?), `PAU`, `RESU`, `STA`,
-`SHUT`, `BLE&OFF`, `LNP`, `LNS`, `LOG`. Replies seen only from the
-device: `MCU&OFF` (end of a transfer), `MCU&SHUT`, and the recording events
-below. The vendor app also sends `APP&STO` (see below).
+upload), `OTA`/`WOTA` (firmware updates), `SHUT`, `BLE&OFF`, `LNP`, `LNS`,
+`LOG`. Replies seen only from the device: `MCU&OFF` (end of a transfer),
+`MCU&SHUT`, `MCU&RT&…`, and the unsolicited recording events below.
 
 ### Recording events
 
-Seen on firmware 1.8 in an iOS HCI trace of the vendor app (2026-10-08),
-unsolicited on the reply characteristic while the app was connected:
+Confirmed on firmware 1.8 in vendor app HCI traces (2026-10-08 and 2026-12-07).
+Recordings can be controlled either from the device button (arriving as
+unsolicited `MCU&` notifications) or remotely from the app:
 
+| Command | Response | Notes |
+|---------|----------|-------|
+| `APP&STA` | `MCU&REC&<CON\|CALL>`, `MCU&STA&<name>` | Start a recording remotely |
+| `APP&PAU` | `MCU&PAU` | Pause active recording (`APP&STE` → `MCU&STE&2`) |
+| `APP&RESU` | `MCU&RESU` | Resume paused recording (`APP&STE` → `MCU&STE&1`) |
+| `APP&STO` | `MCU&STO` | Stop active recording (no reply if already idle) |
+
+**Device-initiated recording (with pause/resume):**
 ```
-<< MCU&REC&CALL                    # the side switch was moved
-<< MCU&REC&CON                     # ... and back
-<< MCU&REC&CON
-<< MCU&STA&20261009032636          # a recording started; its name
-   [the recording streams live on 001120A1, see below]
-<< MCU&STO                         # the recording stopped (8.55 s after STA)
->> APP&U&2026-10-09&20261009032636 # the app fetches it right away over BLE
-<< MCU&U&32008
+<< MCU&REC&CALL                    # side switch in CALL position (or MCU&REC&CON)
+<< MCU&STA&PH261207223227          # recording started; its filename
+   [live MP3 audio streams on 001120A1]
+<< MCU&PAU                         # paused (live audio stream pauses)
+<< MCU&RESU                        # resumed (live audio stream resumes)
+<< MCU&STO                         # recording stopped
+>> APP&U&2026-12-07&PH261207223227 # app fetches the completed file over BLE
+<< MCU&U&76220
 << MCU&OFF
->> APP&STO                         # sent by the app after the transfer; no reply
+```
+
+**Reconnecting during an active recording:**
+```
+>> APP&SK&<key>
+<< MCU&SK&OK
+<< MCU&RT&PH261207223429&00028     # active recording name & elapsed seconds (5-digit zero-padded)
+   [live MP3 audio immediately resumes on 001120A1]
+>> APP&STE
+<< MCU&STE&1
 ```
 
 - `MCU&STA&<name>` arrives when a recording starts and carries the name it
-  will be listed under; `MCU&STO` arrives when it stops. A client that stays
-  connected can fetch a recording the moment it ends instead of polling `LIST`.
-- `MCU&REC&CALL` / `MCU&REC&CON` arrived as the side switch was moved.
-  **Inferred, not seen:** that `APP&REC&SECEN` answers with the current
-  position. It answered `MCU&REC&CON` twice, both times with the switch in the
-  `CON` position. `CON` is presumably
-  "conversation" and `CALL` the phone-call position. **Unconfirmed guess:**
-  recordings made in the `CALL` position may be the ones named `PH…` (see
-  [Recording names](#file-listing)); a recording made in that position would
-  settle it.
-- What `APP&STO` does is unknown. It got no reply and nothing visible
-  changed.
+  will be listed under; `MCU&PAU` / `MCU&RESU` arrive on pause/resume;
+  `MCU&STO` arrives when it stops. A client that stays connected can fetch a
+  recording the moment it ends instead of polling `LIST`.
+- `MCU&RT&<name>&<elapsed_seconds>` is pushed when a client reconnects while a
+  recording is already in progress, reporting the active recording's name and
+  elapsed duration (zero-padded to 5 digits) before resuming live audio on
+  `001120A1`.
+- `MCU&REC&CALL` / `MCU&REC&CON` arrive when the side switch is moved, and
+  `APP&REC&SECEN` answers with the current position (`MCU&REC&CALL` or
+  `MCU&REC&CON`; both confirmed on firmware 1.8). `CON` is conversation mode
+  (names `YYYYMMDDHHmmss`) and `CALL` is phone-call mode (names
+  `PH` + `YYMMDDHHmmss`; confirmed on firmware 1.8).
+- `APP&STO` stops an active recording and answers `MCU&STO`; when sent after a
+  recording has already ended, it gets no reply.
 
-**Live audio while recording.** After `MCU&STA` arrived, the recording
-streamed on `001120A1` at 4000 bytes/s, as it was being made: 238
-notifications of 60–160 bytes (about 134 on average). The 32,008 bytes streamed
-during the recording were **byte for byte the file** the app then downloaded
-with `APP&U&` (`MCU&U&32008`). A connected, subscribed client therefore gets
-each recording without a download.
+**Live audio while recording.** After `MCU&STA` (or `MCU&RT` on reconnect)
+arrives, the recording streams on `001120A1` at 4000 bytes/s, as it is being
+made: notifications of ~60–160 bytes (about 134 on average). Streaming pauses
+during `MCU&PAU` and resumes on `MCU&RESU`. The bytes streamed during the
+recording are **byte for byte the file** the app then downloads with `APP&U&`
+(e.g., 32,008 bytes on an 8 s clip, 104,568 bytes on a 26 s clip). A connected,
+subscribed client therefore gets each recording without a download.
 
 The events don't line up exactly with the audio. The first audio notification
 came 0.54 s after `MCU&STA` and the last one just before `MCU&STO`, so the
@@ -217,13 +240,13 @@ firmware 1.8 (2026-10-06). The answer can take longer than a fixed wait, so
 a listing without this line, or with fewer entries than it counts, is
 incomplete rather than empty.
 
-**Recording names.** The timestamp is usually `YYYYMMDDHHmmss`, the time the
-recording started. A second form, `PH` + `YYMMDDHHmmss`, also occurs:
-`PH261002211958` (2026-10-02 21:19:58) was seen next to ordinary names on
-firmware 1.7 ([#11](https://github.com/shahcolate/pocket-libre/issues/11)),
-and the form has also turned up on 1.8. It lists and downloads like any other
-recording. What makes the device use it is unknown; the side switch's
-`CALL` position is the likeliest guess (see [Recording events](#recording-events)). Treat the timestamp as an opaque name, not
+**Recording names.** Recordings made in `CON` (conversation) mode are named
+`YYYYMMDDHHmmss`, the time the recording started. Recordings made with the side
+switch in `CALL` (phone-call) mode use a second form, `PH` + `YYMMDDHHmmss`
+(2-digit year, e.g. `PH261002211958` for 2026-10-02 21:19:58; confirmed on
+firmware 1.8 on 2026-12-07, and also seen on firmware 1.7 in
+[#11](https://github.com/shahcolate/pocket-libre/issues/11)). It lists and
+downloads like any other recording. Treat the timestamp as an opaque name, not
 something to parse as a date.
 
 The name comes from the device clock, which `APP&T&` sets. The vendor app sets
@@ -264,13 +287,11 @@ may exist.
 << MCU&D
 ```
 
-Deletes one recording; the others on the device stay put. Confirmed on
-firmware 1.8 (2026-10-04) by listing before and after. The reply carries no
-status, so check the deletion by listing the date again, and trust only a
-complete listing (see `MCU&LIST&<count>` above). The command was
-guessed from the vendor app's command names and the `LIST` format, not
-captured from the vendor app; what it answers for a recording that doesn't
-exist is untested.
+Deletes one recording; the others on the device stay put. Confirmed both by
+listing before and after (2026-10-04) and in a vendor app HCI trace on firmware
+1.8 (2026-12-07). The reply carries no status, so check the deletion by listing
+the date again, and trust only a complete listing (see `MCU&LIST&<count>`
+above). What it answers for a recording that doesn't exist is untested.
 
 ### BLE File Transfer
 

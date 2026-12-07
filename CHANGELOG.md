@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Documentation
+
+- **`PROTOCOL.md`:** Documented firmware 1.8 recording control (`APP&STA`,
+  `APP&PAU`, `APP&RESU`, `APP&STO`), paused state (`MCU&STE&2`), mid-recording
+  reconnect (`MCU&RT&<name>&<elapsed>`), `CALL`-mode `PH…` filenames and
+  `APP&REC&SECEN` responses, `APP&VER`/`APP&FEAT` probes, and confirmed
+  vendor-app `APP&D&` deletion from HCI captures.
+
 ### Fixed
 
 - **`delete --downloaded` kept recordings downloaded with the web UI.** The
