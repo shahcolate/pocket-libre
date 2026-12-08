@@ -419,3 +419,106 @@ def test_recording_handles_zero_duration():
     rec = Recording("2026-09-03", "20260903145856", 0)
     assert rec.estimated_bytes == 0
     assert "0m00s" in str(rec)
+
+
+# ── Recording control & state ───────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "responses, expected",
+    [
+        (["MCU&STE&0"], 0),
+        (["MCU&STE&1"], 1),
+        (["MCU&STE&2"], 2),
+        ([], -1),
+        (["MCU&STE&bad"], -1),
+    ],
+)
+async def test_get_state_parses_states(cmd, monkeypatch, responses, expected):
+    monkeypatch.setattr(cmd, "_send", _FakeSend(responses))
+    assert await cmd.get_state() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "responses, expected",
+    [
+        (["MCU&REC&CON"], "CON"),
+        (["MCU&REC&CALL"], "CALL"),
+        ([], None),
+        (["MCU&REC&OTHER"], None),
+    ],
+)
+async def test_get_recording_mode(cmd, monkeypatch, responses, expected):
+    recorder = _RecordingSend()
+
+    async def fake_send(command, verbose=False):
+        recorder.sent.append(command)
+        return responses
+
+    monkeypatch.setattr(cmd, "_send", fake_send)
+    assert await cmd.get_recording_mode() == expected
+    assert recorder.sent == ["REC&SECEN"]
+
+
+@pytest.mark.asyncio
+async def test_start_recording_sends_sta_and_returns_name(cmd, monkeypatch):
+    recorder = _RecordingSend()
+
+    async def fake_send(command, verbose=False):
+        recorder.sent.append(command)
+        return ["MCU&REC&CALL", "MCU&STA&PH261207223352"]
+
+    monkeypatch.setattr(cmd, "_send", fake_send)
+    assert await cmd.start_recording() == "PH261207223352"
+    assert recorder.sent == ["STA"]
+
+
+@pytest.mark.asyncio
+async def test_start_recording_rejects_unsafe_name(cmd, monkeypatch):
+    monkeypatch.setattr(cmd, "_send", _FakeSend(["MCU&STA&../evil"]))
+    assert await cmd.start_recording() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method, expected_cmd, ok_reply",
+    [
+        ("pause_recording", "PAU", "MCU&PAU"),
+        ("resume_recording", "RESU", "MCU&RESU"),
+        ("stop_recording", "STO", "MCU&STO"),
+    ],
+)
+async def test_recording_control_commands(cmd, monkeypatch, method, expected_cmd, ok_reply):
+    sent = []
+
+    async def fake_send(command, verbose=False):
+        sent.append(command)
+        return [ok_reply]
+
+    monkeypatch.setattr(cmd, "_send", fake_send)
+    assert await getattr(cmd, method)() is True
+    assert sent == [expected_cmd]
+
+    monkeypatch.setattr(cmd, "_send", _FakeSend([]))
+    assert await getattr(cmd, method)() is False
+
+
+def test_active_recording_tracks_rt_sta_and_sto(cmd):
+    from pocket_libre.commands import ActiveRecording
+
+    assert cmd.active_recording is None
+
+    cmd.messages.append((1.0, "MCU&RT&PH261207223429&00028"))
+    assert cmd.active_recording == ActiveRecording(name="PH261207223429", elapsed_s=28)
+
+    cmd.messages.append((2.0, "MCU&STO"))
+    assert cmd.active_recording is None
+
+    cmd.messages.append((3.0, "MCU&STA&20261207222713"))
+    assert cmd.active_recording == ActiveRecording(name="20261207222713", elapsed_s=None)
+
+    cmd.messages.append((4.0, "MCU&RT&../bad&00010"))
+    # Unsafe identifier is ignored; previous valid active recording stands.
+    assert cmd.active_recording == ActiveRecording(name="20261207222713", elapsed_s=None)

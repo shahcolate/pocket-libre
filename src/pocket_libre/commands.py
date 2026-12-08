@@ -59,6 +59,34 @@ def split_messages(text: str) -> list[str]:
     return [p.strip() for p in re.split(r"(?=MCU&)", text) if p.strip()]
 
 
+DEVICE_STATES: dict[int, str] = {
+    0: "Idle",
+    1: "Recording",
+    2: "Paused",
+}
+
+RECORDING_MODES: dict[str, str] = {
+    "CON": "Conversation",
+    "CALL": "Call",
+}
+
+
+@dataclass
+class ActiveRecording:
+    """An in-progress recording reported by MCU&RT or MCU&STA."""
+    name: str
+    elapsed_s: int | None = None
+
+
+class RecordingInProgressError(RuntimeError):
+    """Raised when a BLE download is attempted while a recording is active.
+
+    Live audio streams on the same characteristic (001120A1) as BLE downloads
+    with no framing to separate them, so downloading during a recording would
+    mix live audio into the file.
+    """
+
+
 @dataclass
 class Recording:
     """A recording stored on the device."""
@@ -521,10 +549,67 @@ class PocketCommander:
         return 0, 0
 
     async def get_state(self) -> int:
-        """0 = idle, other values TBD."""
+        """0 = idle, 1 = recording, 2 = paused, -1 = unknown."""
         responses = await self._send("STE")
         vals = self._parse_response(responses, "STE")
-        return int(vals[0]) if vals else -1
+        return int(vals[0]) if vals and vals[0].strip().isdigit() else -1
+
+    async def get_recording_mode(self) -> str | None:
+        """Side-switch position: 'CON' (conversation) or 'CALL' (phone call), or None."""
+        responses = await self._send("REC&SECEN")
+        vals = self._parse_response(responses, "REC")
+        for val in reversed(vals):
+            mode = val.strip()
+            if mode in RECORDING_MODES:
+                return mode
+        return None
+
+    @property
+    def active_recording(self) -> ActiveRecording | None:
+        """Latest in-progress recording seen on this connection (from MCU&RT or MCU&STA).
+
+        Returns None if no active recording was announced or MCU&STO arrived after it.
+        """
+        active: ActiveRecording | None = None
+        for _, msg in self.messages:
+            if msg == f"{RSP_PREFIX}STO":
+                active = None
+            elif msg.startswith(f"{RSP_PREFIX}RT&"):
+                parts = msg[len(f"{RSP_PREFIX}RT&"):].split("&")
+                if len(parts) == 2 and is_safe_id(parts[0]) and parts[1].strip().isdigit():
+                    active = ActiveRecording(name=parts[0], elapsed_s=int(parts[1].strip()))
+            elif msg.startswith(f"{RSP_PREFIX}STA&"):
+                name = msg[len(f"{RSP_PREFIX}STA&"):].strip()
+                if is_safe_id(name):
+                    active = ActiveRecording(name=name, elapsed_s=None)
+        return active
+
+    # ── Recording Control ────────────────────────
+
+    async def start_recording(self) -> str | None:
+        """Start a recording remotely (APP&STA). Returns the recording name, or None."""
+        responses = await self._send("STA")
+        vals = self._parse_response(responses, "STA")
+        for val in reversed(vals):
+            name = val.strip()
+            if is_safe_id(name):
+                return name
+        return None
+
+    async def pause_recording(self) -> bool:
+        """Pause an active recording (APP&PAU). True if MCU&PAU arrived."""
+        responses = await self._send("PAU")
+        return any(r == f"{RSP_PREFIX}PAU" for r in responses)
+
+    async def resume_recording(self) -> bool:
+        """Resume a paused recording (APP&RESU). True if MCU&RESU arrived."""
+        responses = await self._send("RESU")
+        return any(r == f"{RSP_PREFIX}RESU" for r in responses)
+
+    async def stop_recording(self) -> bool:
+        """Stop an active recording (APP&STO). True if MCU&STO arrived."""
+        responses = await self._send("STO")
+        return any(r == f"{RSP_PREFIX}STO" for r in responses)
 
     async def set_time(self, when: datetime | None = None) -> bool:
         """Set the device clock to `when` (default: now), sent in UTC.
@@ -668,7 +753,18 @@ class PocketCommander:
         recording: Recording,
         progress_callback=None,
     ) -> bytes:
-        """Download a recording over BLE. Returns MP3 bytes."""
+        """Download a recording over BLE. Returns MP3 bytes.
+
+        Refuses to run while a recording is active or paused, and aborts if a
+        recording starts mid-transfer: live audio arrives on AUDIO_NOTIFY_CHAR
+        with no framing to distinguish it from transfer packets.
+        """
+        if self.active_recording is not None or await self.get_state() in (1, 2):
+            raise RecordingInProgressError(
+                "Cannot download over BLE while a recording is in progress "
+                "(live audio shares the same BLE characteristic)."
+            )
+
         # Subscribe to audio notifications
         self._audio_data.clear()
         self.last_expected_size = 0
@@ -677,6 +773,7 @@ class PocketCommander:
         self._block_fill = 0
         self._block_tail = None
         self._max_packet = 0
+        transfer_mark = self.mark()
         await self.client.start_notify(AUDIO_NOTIFY_CHAR, self._on_audio)
 
         # Request the file
@@ -698,7 +795,11 @@ class PocketCommander:
 
         # Collect audio data until transfer completes
         stall_count = 0
+        recording_started = False
         while True:
+            if any(msg.startswith(f"{RSP_PREFIX}STA&") for _, msg in self.messages[transfer_mark:]):
+                recording_started = True
+                break
             if self._disconnected:
                 console.print("[yellow]BLE disconnected during transfer.[/yellow]")
                 break
@@ -728,6 +829,13 @@ class PocketCommander:
                 await self.client.stop_notify(AUDIO_NOTIFY_CHAR)
             except BleakError:
                 pass
+        if recording_started or any(
+            msg.startswith(f"{RSP_PREFIX}STA&") for _, msg in self.messages[transfer_mark:]
+        ):
+            raise RecordingInProgressError(
+                "A recording started during the BLE download; transfer discarded "
+                "to avoid mixing live audio."
+            )
         if self.last_duplicate_bytes:
             console.print(
                 f"[dim]Dropped {self.last_duplicate_bytes:,} bytes of "
@@ -919,6 +1027,9 @@ async def download_checked(
                     continue
                 return data, verified
 
+        except RecordingInProgressError as e:
+            console.print(f"[red]{e}[/red]")
+            return b"", False
         except Exception as e:
             console.print(f"[yellow]Attempt {attempt} failed: {e}[/yellow]")
 

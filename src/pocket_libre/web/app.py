@@ -15,6 +15,8 @@ from fastapi.responses import (
 from pydantic import BaseModel
 
 from pocket_libre.commands import (
+    DEVICE_STATES,
+    RECORDING_MODES,
     PocketCommander,
     Recording,
     needs_download,
@@ -219,16 +221,67 @@ async def device_status():
                 firmware = await cmd.get_firmware()
                 used, total = await cmd.get_storage()
                 state = await cmd.get_state()
+                mode = await cmd.get_recording_mode()
                 await cmd.set_time()
 
+                active = cmd.active_recording
                 return {
                     "battery": battery,
                     "firmware": firmware,
                     "storage_used_mb": used,
                     "storage_total_mb": total,
                     "state": state,
-                    "state_name": {0: "Idle", 1: "Recording"}.get(state, f"Unknown ({state})"),
+                    "state_name": DEVICE_STATES.get(state, f"Unknown ({state})"),
+                    "recording_mode": mode,
+                    "recording_mode_name": RECORDING_MODES.get(mode) if mode else None,
+                    "active_recording": (
+                        {"name": active.name, "elapsed_s": active.elapsed_s}
+                        if active else None
+                    ),
                     "address": address,
+                }
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(502, f"Connection failed: {e}") from e
+
+
+@app.post("/api/device/record/{action}")
+async def device_record(action: str):
+    """Start, pause, resume, or stop recording on the Pocket."""
+    if action not in ("start", "pause", "resume", "stop"):
+        raise HTTPException(400, f"Invalid action: {action}")
+
+    config = load_config()
+    address, sk = _require_device(config)
+
+    if ble_lock.locked():
+        raise HTTPException(409, "Device is busy with another operation.")
+
+    async with ble_lock:
+        try:
+            async with PocketCommander(address) as cmd:
+                if not await cmd.authenticate(sk):
+                    raise HTTPException(401, "Authentication failed.")
+
+                recording_name = None
+                if action == "start":
+                    recording_name = await cmd.start_recording()
+                    ok = recording_name is not None
+                elif action == "pause":
+                    ok = await cmd.pause_recording()
+                elif action == "resume":
+                    ok = await cmd.resume_recording()
+                else:
+                    ok = await cmd.stop_recording()
+
+                state = await cmd.get_state()
+                return {
+                    "ok": ok,
+                    "action": action,
+                    "recording": recording_name,
+                    "state": state,
+                    "state_name": DEVICE_STATES.get(state, f"Unknown ({state})"),
                 }
         except HTTPException:
             raise

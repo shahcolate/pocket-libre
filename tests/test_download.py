@@ -334,3 +334,76 @@ def test_download_all_when_since_matches_nothing(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "No recordings from 2099-01-01 on (2 on the device)." in _flat(result)
     assert fetched == []
+
+
+# ── Live audio guard during BLE download ────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [1, 2])
+async def test_download_ble_refuses_while_recording_or_paused(state):
+    cmd = _commander([MP3_SYNC_WORD + b"\x00" * 98], expected=100)
+
+    async def fake_send(command, verbose=False):
+        if command == "STE":
+            return [f"MCU&STE&{state}"]
+        return ["MCU&U&100"]
+
+    cmd._send = fake_send
+    with pytest.raises(commands.RecordingInProgressError):
+        await cmd.download_ble(REC)
+
+
+@pytest.mark.asyncio
+async def test_download_ble_refuses_when_active_recording_announced():
+    cmd = _commander([MP3_SYNC_WORD + b"\x00" * 98], expected=100)
+    cmd.messages.append((1.0, "MCU&RT&PH261207223429&00028"))
+    with pytest.raises(commands.RecordingInProgressError):
+        await cmd.download_ble(REC)
+
+
+@pytest.mark.asyncio
+async def test_download_ble_aborts_if_recording_starts_mid_transfer():
+    stopped = []
+
+    class _InterruptingClient(_FakeClient):
+        async def start_notify(self, char, callback):
+            def deliver():
+                callback(None, bytearray(MP3_SYNC_WORD + b"\x00" * 48))
+                self.cmd.messages.append((2.0, "MCU&STA&20261207230000"))
+                callback(None, bytearray(b"\x00" * 50))
+
+            asyncio.get_running_loop().call_soon(deliver)
+
+        async def stop_notify(self, char):
+            stopped.append(char)
+
+    cmd = _commander([], expected=100)
+    cmd.client = _InterruptingClient(cmd, [])
+    with pytest.raises(commands.RecordingInProgressError, match="started during"):
+        await cmd.download_ble(REC)
+    assert len(stopped) == 1
+
+
+@pytest.mark.asyncio
+async def test_download_checked_does_not_retry_recording_in_progress(monkeypatch):
+    attempts = 0
+
+    class _BusyCommander(PocketCommander):
+        async def __aenter__(self):
+            nonlocal attempts
+            attempts += 1
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def authenticate(self, key):
+            return True
+
+        async def download_ble(self, recording, progress_callback=None):
+            raise commands.RecordingInProgressError("recording active")
+
+    monkeypatch.setattr(commands, "PocketCommander", _BusyCommander)
+    assert await commands.download_checked("addr", "key", REC, max_retries=3, retry_delay=0) == (b"", False)
+    assert attempts == 1

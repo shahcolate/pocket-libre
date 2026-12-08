@@ -238,6 +238,7 @@ once they finish. To delete one recording, use
 | `status` | Device battery, firmware, storage |
 | `list` | List recordings on device |
 | `usb` | Show or set USB mass storage mode (`on`, `off`, `status`) |
+| `record` | Control or inspect recording (`start`, `pause`, `resume`, `stop`, `status`) |
 | `download` | Download one recording |
 | `download-all` | Download every recording |
 | `delete` | Delete recordings from the device: one, or every one already downloaded (`--downloaded`) |
