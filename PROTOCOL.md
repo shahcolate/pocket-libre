@@ -205,6 +205,29 @@ came 0.54 s after `MCU&STA` and the last one just before `MCU&STO`, so the
 8.0 s at 4000 bytes/s. Take a recording's length from its size, not from the
 events.
 
+**Live audio, more closely.** From vendor app HCI traces on firmware 1.8
+(2026-12-07), and a client that stays connected:
+
+- Live audio arrives on the same characteristic as a BLE download
+  (`001120A1`, handle `0x2d`), and nothing marks a notification as one or the
+  other. Don't download while a recording is under way, or take everything on
+  `001120A1` during a transfer to be the transfer.
+- Pauses leave no trace in the stream: what streamed during recordings that
+  were paused and resumed was still byte for byte the downloaded file (76,220
+  and 70,462 bytes). Audio resumed about 0.3 s before `MCU&RESU` arrived.
+- After a reconnect mid-recording the stream picks up from that moment; what
+  was recorded while nothing was connected is not sent again. A copy made from
+  the stream is then partial, so download the recording after `MCU&STO` to
+  have all of it.
+- On such a reconnect, audio can arrive before the answer to `APP&SK`: one
+  152-byte notification came in the same millisecond the key was written. A
+  client should accept audio notifications before it is authenticated.
+- Reconnecting during a recording (`MCU&STE&1`), the vendor app still set the
+  clock with `APP&T&`; the recording went on undisturbed.
+- On the first connection of a session the device sent `MCU&WIFIO` unprompted,
+  right after `MCU&SK&OK`, and `MCU&WIFIC` about 15 s later, with no WiFi
+  command sent.
+
 
 ### File Listing
 

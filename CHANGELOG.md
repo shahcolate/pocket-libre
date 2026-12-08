@@ -12,7 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `APP&PAU`, `APP&RESU`, `APP&STO`), paused state (`MCU&STE&2`), mid-recording
   reconnect (`MCU&RT&<name>&<elapsed>`), `CALL`-mode `PH…` filenames and
   `APP&REC&SECEN` responses, `APP&VER`/`APP&FEAT` probes, and confirmed
-  vendor-app `APP&D&` deletion from HCI captures.
+  vendor-app `APP&D&` deletion from HCI captures; and how live audio behaves
+  around downloads, pauses and reconnects, plus the unprompted `MCU&WIFIO` /
+  `MCU&WIFIC` after connecting.
 
 ### Fixed
 
