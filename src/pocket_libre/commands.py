@@ -78,6 +78,15 @@ class ActiveRecording:
     elapsed_s: int | None = None
 
 
+class RecordingInProgressError(RuntimeError):
+    """Raised when a BLE download is attempted while a recording is active.
+
+    Live audio streams on the same characteristic (001120A1) as BLE downloads
+    with no framing to separate them, so downloading during a recording would
+    mix live audio into the file.
+    """
+
+
 @dataclass
 class Recording:
     """A recording stored on the device."""
@@ -744,7 +753,18 @@ class PocketCommander:
         recording: Recording,
         progress_callback=None,
     ) -> bytes:
-        """Download a recording over BLE. Returns MP3 bytes."""
+        """Download a recording over BLE. Returns MP3 bytes.
+
+        Refuses to run while a recording is active or paused, and aborts if a
+        recording starts mid-transfer: live audio arrives on AUDIO_NOTIFY_CHAR
+        with no framing to distinguish it from transfer packets.
+        """
+        if self.active_recording is not None or await self.get_state() in (1, 2):
+            raise RecordingInProgressError(
+                "Cannot download over BLE while a recording is in progress "
+                "(live audio shares the same BLE characteristic)."
+            )
+
         # Subscribe to audio notifications
         self._audio_data.clear()
         self.last_expected_size = 0
@@ -753,6 +773,7 @@ class PocketCommander:
         self._block_fill = 0
         self._block_tail = None
         self._max_packet = 0
+        transfer_mark = self.mark()
         await self.client.start_notify(AUDIO_NOTIFY_CHAR, self._on_audio)
 
         # Request the file
@@ -774,7 +795,11 @@ class PocketCommander:
 
         # Collect audio data until transfer completes
         stall_count = 0
+        recording_started = False
         while True:
+            if any(msg.startswith(f"{RSP_PREFIX}STA&") for _, msg in self.messages[transfer_mark:]):
+                recording_started = True
+                break
             if self._disconnected:
                 console.print("[yellow]BLE disconnected during transfer.[/yellow]")
                 break
@@ -804,6 +829,13 @@ class PocketCommander:
                 await self.client.stop_notify(AUDIO_NOTIFY_CHAR)
             except BleakError:
                 pass
+        if recording_started or any(
+            msg.startswith(f"{RSP_PREFIX}STA&") for _, msg in self.messages[transfer_mark:]
+        ):
+            raise RecordingInProgressError(
+                "A recording started during the BLE download; transfer discarded "
+                "to avoid mixing live audio."
+            )
         if self.last_duplicate_bytes:
             console.print(
                 f"[dim]Dropped {self.last_duplicate_bytes:,} bytes of "
@@ -995,6 +1027,9 @@ async def download_checked(
                     continue
                 return data, verified
 
+        except RecordingInProgressError as e:
+            console.print(f"[red]{e}[/red]")
+            return b"", False
         except Exception as e:
             console.print(f"[yellow]Attempt {attempt} failed: {e}[/yellow]")
 

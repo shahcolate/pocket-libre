@@ -16,6 +16,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `POST /api/device/record/{action}`. `status` and `/api/device/status` now
   also report the `Paused` state (`MCU&STE&2`), the side-switch mode
   (`Conversation` / `Call`), and any active recording.
+- **BLE download guard while recording.** `download_ble` now refuses to
+  download while a recording is active or paused (and aborts if a recording
+  starts mid-transfer) with `RecordingInProgressError`, preventing live audio
+  on `001120A1` from mixing into a downloaded MP3.
 
 ### Fixed
 
