@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from pocket_libre.commands import Recording
 from pocket_libre.web import app as webapp
 
 
@@ -155,3 +156,216 @@ def test_non_secret_values_are_returned_plainly(client, monkeypatch):
 @pytest.mark.parametrize("path", ["/api/device/status", "/api/device/recordings"])
 def test_device_endpoints_require_configuration(client, path):
     assert client.get(path).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("disconnected", "expected", "received"),
+    [
+        (True, 12, 12),
+        (False, 0, 12),
+        (False, 12, 11),
+    ],
+)
+def test_web_download_marks_failed_transfer_unverified(
+    tmp_path, disconnected, expected, received
+):
+    from pocket_libre.commands import Recording, needs_download
+
+    rec = Recording("2026-03-29", "20260329001919", 4)
+    path = tmp_path / rec.filename
+    data = b"\xff\xfb" + b"\x00" * 10
+
+    class FakeCommander:
+        _disconnected = disconnected
+        last_expected_size = expected
+        last_received_size = received
+
+    from pocket_libre.web.app import _save_web_download
+
+    _save_web_download(FakeCommander(), rec, path, data)
+
+    assert needs_download(path)
+    assert not path.with_name(path.name + ".part").exists()
+
+
+def test_web_download_records_exact_raw_transfer(tmp_path):
+    from pocket_libre.commands import Recording, has_complete_copy
+    from pocket_libre.protocol import MP3_SYNC_WORD
+    from pocket_libre.web.app import _save_web_download
+
+    rec = Recording("2026-03-29", "20260329001919", 4)
+    path = tmp_path / rec.filename
+    data = MP3_SYNC_WORD + b"\x00" * 10
+
+    class FakeCommander:
+        _disconnected = False
+        last_expected_size = len(data) + 3
+        last_received_size = len(data) + 3
+
+    saved = _save_web_download(FakeCommander(), rec, path, data)
+
+    assert saved == data
+    assert has_complete_copy(path, rec)
+
+
+@pytest.mark.asyncio
+async def test_find_recording_lists_only_requested_date():
+    from pocket_libre.commands import Recording
+    from pocket_libre.web.app import _find_recording
+
+    rec = Recording("2026-03-29", "20260329001919", 4)
+
+    class FakeCommander:
+        async def list_files(self, date):
+            assert date == rec.date
+            return [rec]
+
+        async def list_all_recordings(self):
+            raise AssertionError("full listing should not be used")
+
+    assert await _find_recording(FakeCommander(), rec.date, rec.timestamp) == rec
+
+
+def test_sync_records_verified_download_and_retries_unverified_copy(
+    client, out_root, monkeypatch
+):
+    import json
+    import sys
+    import types
+
+    from pocket_libre.commands import (
+        DOWNLOADS_FILE,
+        Recording,
+        has_complete_copy,
+        save_recording,
+    )
+    from pocket_libre.protocol import MP3_SYNC_WORD
+
+    rec = Recording("2026-03-29", "20260329001919", 4)
+    path = out_root / rec.date / rec.filename
+    path.parent.mkdir(parents=True)
+    save_recording(path, b"partial", False, rec)
+
+    payload = MP3_SYNC_WORD + b"\x00" * 10
+
+    class FakeCommander:
+        def __init__(self, address):
+            self._disconnected = False
+            self.last_expected_size = 0
+            self.last_received_size = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def authenticate(self, key):
+            return True
+
+        async def list_files(self, date):
+            return [rec]
+
+        async def list_all_recordings(self):
+            return [rec]
+
+        async def download_ble(self, recording, progress_callback=None):
+            self.last_expected_size = len(payload)
+            self.last_received_size = len(payload)
+            return payload
+
+    monkeypatch.setattr(webapp, "PocketCommander", FakeCommander)
+    monkeypatch.setattr(webapp, "_require_device", lambda config: ("address", "key"))
+    monkeypatch.setattr(webapp, "resolve_llm", lambda config: None)
+    monkeypatch.setattr(webapp, "resolve_hf_token", lambda config: None)
+
+    def fail_load_model(model):
+        raise RuntimeError("skip transcription in this test")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "whisper",
+        types.SimpleNamespace(load_model=fail_load_model),
+    )
+
+    response = client.get("/api/sync-all")
+
+    assert response.status_code == 200
+    assert "Synced 1 recording(s)" in response.text
+    assert has_complete_copy(path, rec)
+    assert json.loads((path.parent / DOWNLOADS_FILE).read_text()) == {
+        path.name: {"size": path.stat().st_size, "duration_s": rec.duration_s}
+    }
+
+
+# ── Language model settings (#39) ───────────────
+
+
+def test_local_model_key_is_masked(client, monkeypatch):
+    monkeypatch.setattr(webapp, "load_config", lambda: {
+        "llm": {"provider": "openai", "model": "qwen3:14b", "api_key": "sk-local-secret"}})
+    body = client.get("/api/config").json()
+    assert body["llm"]["model"] == "qwen3:14b"
+    assert "secret" not in body["llm"]["api_key"]
+    assert body["llm"]["_api_key_set"] is True
+
+
+def test_llm_settings_are_saved(client, monkeypatch):
+    saved = {}
+    monkeypatch.setattr(webapp, "save_config", saved.update)
+    r = client.put("/api/config", json={"llm": {
+        "provider": "openai", "base_url": "http://localhost:11434/v1", "model": "llama3.2",
+        "api_key": "...cret"}})
+    assert r.status_code == 200
+    # A masked value sent back is never saved over the real key.
+    assert saved["llm"] == {"provider": "openai", "base_url": "http://localhost:11434/v1",
+                            "model": "llama3.2"}
+
+
+def test_chat_without_a_model_says_how_to_add_one(client, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("POCKET_LIBRE_LLM_PROVIDER", raising=False)
+    r = client.post("/api/chat/2026-03-28/20260328001919", json={"message": "hi"})
+    assert r.status_code == 400
+    assert "local model" in r.json()["detail"]
+
+
+class CutShortPocket:
+    """A device whose transfer of a 4-second recording stops at 60 of the
+    100 bytes it announces."""
+
+    recording = Recording("2026-11-20", "20261120202540", 4)
+
+    def __init__(self, address):
+        self._disconnected = False
+        self.last_expected_size = 0
+        self.last_received_size = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def authenticate(self, key):
+        return True
+
+    async def list_files(self, date):
+        return [self.recording]
+
+    async def list_all_recordings(self):
+        return [self.recording]
+
+    async def download_ble(self, recording, progress_callback=None):
+        self.last_expected_size, self.last_received_size = 100, 60
+        return b"\xff\xf3" + b"\x00" * 58
+
+
+@pytest.mark.parametrize("path", ["/api/download/2026-11-20/20261120202540",
+                                  "/api/sync-all"])
+def test_a_transfer_cut_short_is_reported_and_not_saved(client, out_root, monkeypatch, path):
+    monkeypatch.setattr(webapp, "PocketCommander", CutShortPocket)
+    monkeypatch.setattr(webapp, "_require_device", lambda config: ("address", "key"))
+    body = client.get(path).text
+    assert "Incomplete transfer: 60 of 100 bytes" in body
+    assert not (out_root / "2026-11-20" / "20261120202540.mp3").exists()

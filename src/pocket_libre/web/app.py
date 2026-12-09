@@ -14,23 +14,65 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel
 
-from pocket_libre.commands import PocketCommander, Recording
+from pocket_libre.commands import (
+    PocketCommander,
+    Recording,
+    needs_download,
+    save_recording,
+)
 from pocket_libre.config import (
     get,
     get_output_dir,
     load_config,
     resolve_address,
-    resolve_anthropic_key,
     resolve_hf_token,
     resolve_session_key,
     save_config,
 )
+from pocket_libre.llm import resolve_llm
 from pocket_libre.protocol import MP3_SYNC_WORD
 
 app = FastAPI(title="Pocket Libre")
 
 STATIC_DIR = Path(__file__).parent / "static"
 ble_lock = asyncio.Lock()
+
+
+async def _find_recording(cmd, date: str, timestamp: str) -> Recording:
+    recordings = await cmd.list_files(date)
+    return next(
+        (rec for rec in recordings if rec.date == date and rec.timestamp == timestamp),
+        Recording(date=date, timestamp=timestamp, duration_s=0),
+    )
+
+
+def _cut_short(cmd) -> str | None:
+    """Why the last download_ble() is incomplete, or None if it isn't: the link
+    dropped, or fewer bytes arrived than the device announced. A file that is
+    cut short isn't saved, so it isn't transcribed; the next sync tries again."""
+    if cmd._disconnected:
+        return "The connection dropped during the transfer. Try again."
+    if cmd.last_received_size < cmd.last_expected_size:
+        return (f"Incomplete transfer: {cmd.last_received_size:,} of "
+                f"{cmd.last_expected_size:,} bytes. Try again.")
+    return None
+
+
+def _save_web_download(cmd, recording: Recording, path: Path, data: bytes) -> bytes:
+    expected_size = cmd.last_expected_size
+    received_size = getattr(cmd, "last_received_size", len(data))
+    verified = (
+        not cmd._disconnected
+        and expected_size > 0
+        and received_size == expected_size
+    )
+
+    mp3_start = data.find(MP3_SYNC_WORD)
+    if mp3_start > 0:
+        data = data[mp3_start:]
+
+    save_recording(path, data, verified, recording)
+    return data
 
 
 # ── Path safety ─────────────────────────────────
@@ -76,6 +118,7 @@ async def index():
 class ConfigUpdate(BaseModel):
     device: dict | None = None
     api: dict | None = None
+    llm: dict | None = None
     output: dict | None = None
     defaults: dict | None = None
 
@@ -92,7 +135,7 @@ async def get_config():
         for k, v in values.items():
             # Always mask secrets, however short. The old `len > 8` guard
             # returned short keys verbatim.
-            if k in ("anthropic_key", "hf_token", "session_key") and v:
+            if k in ("anthropic_key", "api_key", "hf_token", "session_key") and v:
                 text = str(v)
                 safe[section][k] = f"...{text[-4:]}" if len(text) > 4 else "..."
                 safe[section][f"_{k}_set"] = True
@@ -104,7 +147,7 @@ async def get_config():
 @app.put("/api/config")
 async def update_config(update: ConfigUpdate):
     config = load_config()
-    for section in ("device", "api", "output", "defaults"):
+    for section in ("device", "api", "llm", "output", "defaults"):
         new_vals = getattr(update, section)
         if new_vals:
             if section not in config:
@@ -248,7 +291,7 @@ async def download_recording(date: str, timestamp: str):
                         yield _sse({"step": "error", "message": "Authentication failed."})
                         return
 
-                    rec = Recording(date=date, timestamp=timestamp, duration_s=0)
+                    rec = await _find_recording(cmd, date, timestamp)
                     yield _sse({"step": "download", "message": f"Downloading {date}/{timestamp}...", "progress": 0})
 
                     queue = asyncio.Queue()
@@ -273,13 +316,12 @@ async def download_recording(date: str, timestamp: str):
                     if not data:
                         yield _sse({"step": "error", "message": "No data received."})
                         return
-
-                    mp3_start = data.find(MP3_SYNC_WORD)
-                    if mp3_start > 0:
-                        data = data[mp3_start:]
+                    if problem := _cut_short(cmd):
+                        yield _sse({"step": "error", "message": problem})
+                        return
 
                     out_path.parent.mkdir(parents=True, exist_ok=True)
-                    out_path.write_bytes(data)
+                    data = _save_web_download(cmd, rec, out_path, data)
 
                     yield _sse({
                         "step": "complete",
@@ -302,14 +344,14 @@ async def process_recording(date: str, timestamp: str):
     audio_path = _recording_path(out_root, date, timestamp, ".mp3")
     # Device access is only needed when the audio isn't on disk yet;
     # reprocessing a downloaded file must work without a session key.
-    needs_download = not audio_path.exists()
-    if needs_download:
+    download_needed = needs_download(audio_path)
+    if download_needed:
         address, sk = _require_device(config)
     else:
         address = sk = None
     whisper_model = get(config, "defaults", "whisper_model", default="base.en")
     summary_style = get(config, "defaults", "summary_style", default="meeting")
-    anthropic_key = resolve_anthropic_key(config)
+    llm = resolve_llm(config)
     hf_token = resolve_hf_token(config)
 
     async def event_stream():
@@ -317,7 +359,7 @@ async def process_recording(date: str, timestamp: str):
         rec_dir.mkdir(parents=True, exist_ok=True)
 
         # Download if not already on disk
-        if needs_download:
+        if download_needed:
             if ble_lock.locked():
                 yield _sse({"step": "error", "message": "Device is busy."})
                 return
@@ -330,7 +372,7 @@ async def process_recording(date: str, timestamp: str):
                             yield _sse({"step": "error", "message": "Auth failed."})
                             return
 
-                        rec = Recording(date=date, timestamp=timestamp, duration_s=0)
+                        rec = await _find_recording(cmd, date, timestamp)
                         yield _sse({"step": "download", "message": "Downloading...", "progress": 0})
 
                         queue = asyncio.Queue()
@@ -350,11 +392,11 @@ async def process_recording(date: str, timestamp: str):
                         if not data:
                             yield _sse({"step": "error", "message": "No data received."})
                             return
+                        if problem := _cut_short(cmd):
+                            yield _sse({"step": "error", "message": problem})
+                            return
 
-                        mp3_start = data.find(MP3_SYNC_WORD)
-                        if mp3_start > 0:
-                            data = data[mp3_start:]
-                        audio_path.write_bytes(data)
+                        data = _save_web_download(cmd, rec, audio_path, data)
                         yield _sse({"step": "download", "progress": 100, "message": f"Downloaded {len(data):,} bytes"})
 
                 except Exception as e:
@@ -387,7 +429,7 @@ async def process_recording(date: str, timestamp: str):
             from pocket_libre.diarize import diarize_auto, merge_transcript_with_speakers
 
             speaker_segments = await loop.run_in_executor(
-                None, diarize_auto, segments, str(audio_path), hf_token, anthropic_key,
+                None, diarize_auto, segments, str(audio_path), hf_token, llm,
             )
             labeled = merge_transcript_with_speakers(segments, speaker_segments)
         except Exception:
@@ -401,15 +443,15 @@ async def process_recording(date: str, timestamp: str):
         yield _sse({"step": "diarize", "message": "Transcript saved"})
 
         # Summarize
-        if anthropic_key:
-            yield _sse({"step": "summarize", "message": "Summarizing with Claude..."})
+        if llm:
+            yield _sse({"step": "summarize", "message": f"Summarizing with {llm.name}..."})
             try:
                 from pocket_libre.summarize import summarize_transcript, summary_stamp
                 summary = await loop.run_in_executor(
                     None,
                     lambda: summarize_transcript(
                         transcript_text=transcript_text,
-                        api_key=anthropic_key,
+                        api_key=llm,
                         style=summary_style,
                     ),
                 )
@@ -440,15 +482,13 @@ async def sync_all():
     out_root = Path(get_output_dir(config))
     whisper_model = get(config, "defaults", "whisper_model", default="base.en")
     summary_style = get(config, "defaults", "summary_style", default="meeting")
-    anthropic_key = resolve_anthropic_key(config)
+    llm = resolve_llm(config)
     hf_token = resolve_hf_token(config)
 
     if ble_lock.locked():
         raise HTTPException(409, "Device is busy.")
 
     async def event_stream():
-        from pocket_libre.protocol import MP3_SYNC_WORD
-
         # Single BLE connection for listing + all downloads
         downloaded = []  # list of (rec, audio_path, data) tuples
         async with ble_lock:
@@ -469,7 +509,7 @@ async def sync_all():
                     new_recs = []
                     for rec in all_recs:
                         mp3_path = out_root / rec.date / f"{rec.timestamp}.mp3"
-                        if not mp3_path.exists():
+                        if needs_download(mp3_path):
                             new_recs.append(rec)
 
                     if not new_recs:
@@ -495,13 +535,13 @@ async def sync_all():
                             if not data:
                                 yield _sse({"step": "error", "message": f"Empty download for {rec.timestamp}"})
                                 continue
+                            if problem := _cut_short(cmd):
+                                yield _sse({"step": "error", "message": f"{rec.timestamp}: {problem}"})
+                                if cmd._disconnected:
+                                    break
+                                continue
 
-                            # Trim to MP3 sync word
-                            mp3_start = data.find(MP3_SYNC_WORD)
-                            if mp3_start > 0:
-                                data = data[mp3_start:]
-
-                            audio_path.write_bytes(data)
+                            data = _save_web_download(cmd, rec, audio_path, data)
                             downloaded.append((rec, audio_path))
                             yield _sse({"step": "download", "recording": i, "total": len(new_recs), "progress": 100,
                                         "message": f"Downloaded {len(data):,} bytes"})
@@ -549,7 +589,7 @@ async def sync_all():
             try:
                 from pocket_libre.diarize import diarize_auto, merge_transcript_with_speakers
                 speaker_segments = await loop.run_in_executor(
-                    None, diarize_auto, segments, str(audio_path), hf_token, anthropic_key,
+                    None, diarize_auto, segments, str(audio_path), hf_token, llm,
                 )
                 labeled = merge_transcript_with_speakers(segments, speaker_segments)
             except Exception:
@@ -561,14 +601,14 @@ async def sync_all():
             transcript_path.write_text(transcript_text, encoding="utf-8")
 
             # Summarize
-            if anthropic_key:
+            if llm:
                 yield _sse({"step": "summarize", "recording": i, "total": total, "message": "Summarizing..."})
                 try:
                     from pocket_libre.summarize import summarize_transcript, summary_stamp
                     summary = await loop.run_in_executor(
                         None,
                         lambda t=transcript_text: summarize_transcript(
-                            transcript_text=t, api_key=anthropic_key, style=summary_style
+                            transcript_text=t, api_key=llm, style=summary_style
                         ),
                     )
                     if summary:
@@ -580,10 +620,10 @@ async def sync_all():
                 except Exception as e:
                     yield _sse({"step": "summarize", "recording": i, "total": total, "message": f"Failed: {e}"})
             else:
-                yield _sse({"step": "summarize", "recording": i, "total": total, "message": "Skipped (no API key)"})
+                yield _sse({"step": "summarize", "recording": i, "total": total, "message": "Skipped (no language model configured)"})
 
             # Run AI analyses (entities, mind map, etc.)
-            if anthropic_key:
+            if llm:
                 enabled_str = get(config, "analysis", "enabled", default="summary,entities")
                 analysis_types = [t.strip() for t in enabled_str.split(",") if t.strip() and t.strip() != "summary"]
                 if analysis_types:
@@ -593,7 +633,7 @@ async def sync_all():
                         results = await loop.run_in_executor(
                             None,
                             lambda t=transcript_text, types=analysis_types: run_analyses(
-                                t, anthropic_key, types
+                                t, llm, types
                             ),
                         )
                         if results:
@@ -643,6 +683,29 @@ async def local_recordings():
     return recordings
 
 
+@app.get("/api/search")
+async def search_transcripts(q: str, speaker: str | None = None, since: str | None = None,
+                             regex: bool = False, limit: int = 200):
+    """Lines of saved transcripts that match `q` (see search.py), newest first."""
+    from pocket_libre.search import search
+
+    root = Path(get_output_dir(load_config()))
+    limit = max(1, min(limit, 1000))
+    try:
+        hits = search(root, q, regex=regex, speaker=speaker, since=since, limit=limit + 1)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {
+        "truncated": len(hits) > limit,
+        "hits": [{
+            "date": h.date, "timestamp": h.name,
+            "recorded_at": h.recorded_at.isoformat() if h.recorded_at else None,
+            "offset_s": h.line.offset_s, "clock": h.line.clock,
+            "speaker": h.line.speaker, "text": h.line.text, "spans": h.spans,
+        } for h in hits[:limit]],
+    }
+
+
 @app.get("/api/local/{date}/{timestamp}/transcript")
 async def get_transcript(date: str, timestamp: str):
     config = load_config()
@@ -681,9 +744,9 @@ class ChatRequest(BaseModel):
 async def chat_recording(date: str, timestamp: str, body: ChatRequest):
     """Ask a question about a recording's transcript."""
     config = load_config()
-    anthropic_key = resolve_anthropic_key(config)
-    if not anthropic_key:
-        raise HTTPException(400, "No Anthropic API key configured. Add one in Settings.")
+    llm = resolve_llm(config)
+    if not llm:
+        raise HTTPException(400, "No language model configured. Add an Anthropic key or a local model in Settings.")
 
     out_root = Path(get_output_dir(config))
     transcript_path = _recording_path(out_root, date, timestamp, "_transcript.txt")
@@ -696,7 +759,7 @@ async def chat_recording(date: str, timestamp: str, body: ChatRequest):
     loop = asyncio.get_event_loop()
     response = await loop.run_in_executor(
         None,
-        lambda: chat_with_recording(transcript, body.message, anthropic_key),
+        lambda: chat_with_recording(transcript, body.message, llm),
     )
     return {"response": response}
 
@@ -718,9 +781,9 @@ async def get_analyses(date: str, timestamp: str):
 async def run_analysis(date: str, timestamp: str):
     """Run AI analyses on an already-transcribed recording."""
     config = load_config()
-    anthropic_key = resolve_anthropic_key(config)
-    if not anthropic_key:
-        raise HTTPException(400, "No Anthropic API key configured.")
+    llm = resolve_llm(config)
+    if not llm:
+        raise HTTPException(400, "No language model configured. Add an Anthropic key or a local model in Settings.")
 
     out_root = Path(get_output_dir(config))
     transcript_path = _recording_path(out_root, date, timestamp, "_transcript.txt")
@@ -740,7 +803,7 @@ async def run_analysis(date: str, timestamp: str):
     loop = asyncio.get_event_loop()
     results = await loop.run_in_executor(
         None,
-        lambda: run_analyses(transcript, anthropic_key, analysis_types),
+        lambda: run_analyses(transcript, llm, analysis_types),
     )
 
     if results:

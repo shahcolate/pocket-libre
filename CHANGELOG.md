@@ -8,8 +8,82 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`delete --downloaded` kept recordings downloaded with the web UI.** The
+  web UI's download, process and sync saved the file without the record of a
+  checked download that `delete` relies on. They now save it the way the
+  command line does, with the length the device lists, and sync downloads
+  again a copy marked unverified
+  ([#46](https://github.com/shahcolate/pocket-libre/issues/46), fixed by
+  [@Adventurousdonut](https://github.com/Adventurousdonut) in
+  [#47](https://github.com/shahcolate/pocket-libre/pull/47)). A transfer cut
+  short is reported and not saved, so it isn't transcribed. Copies the web UI
+  saved before this fix still don't count: delete those recordings one at a
+  time with `delete --date … --timestamp …`, or remove the local copy and sync
+  again.
+
+## [1.3.0] — 2026-11-16
+
+Summaries, analyses, chat and speaker labels can run on a model on your own
+machine, so nothing has to leave it. `search` finds what was said across every
+transcript, in the terminal and in the web Library. `doctor` checks the whole
+setup and says what to fix. BLE downloads on firmware 1.8.9 no longer tick
+once a second, and `repair` fixes recordings saved before. Pairing a reset
+Pocket on Linux no longer times out where BlueZ supports the LE bearer setting.
+
+### Contributors
+
+Thank you to everyone who made this release:
+
+- [@cimm](https://github.com/cimm): pairing a factory-reset Pocket on Linux
+  through BlueZ's LE bearer
+  ([#41](https://github.com/shahcolate/pocket-libre/pull/41)), and the report
+  that found it ([#38](https://github.com/shahcolate/pocket-libre/issues/38)).
+- [@erwinunderscorealf](https://github.com/erwinunderscorealf): the firmware
+  1.8.9 duplicate-notification report, with the cycle, the byte counts and the
+  fix already worked out
+  ([#42](https://github.com/shahcolate/pocket-libre/issues/42)).
+- [@itripn](https://github.com/itripn): the request and design for local and
+  self-hosted models ([#39](https://github.com/shahcolate/pocket-libre/issues/39)).
+
+### Added
+
+- Summaries, entities, mind maps, chat and speaker labels can run on a local
+  model. Set `llm.provider = "openai"` and `llm.model` to use Ollama (the
+  default `llm.base_url`), LM Studio, llama.cpp, vLLM, LiteLLM or any other
+  OpenAI-compatible server; the web Settings page has the same fields. With a
+  local provider no Anthropic key is ever used. For Anthropic, `llm.model` and
+  `llm.base_url` replace Haiku and point at a proxy. JSON is found inside
+  chatty answers, and reasoning models' `<think>` blocks are dropped
+  ([#39](https://github.com/shahcolate/pocket-libre/issues/39)).
+- `search` finds what was said across every saved transcript, with the time
+  into the recording and the speaker (`--speaker`, `--since`, `--context`,
+  `--regex`, `--json`). The web Library's search box searches transcripts too,
+  and a click plays the recording from that moment.
+- `doctor` checks the setup in one pass: config, device settings, the
+  recordings folder (including recordings that need `repair`), Whisper and
+  ffmpeg, the language model (a local server is asked whether it has the
+  model), speaker labels, and Bluetooth, with a scan for the Pocket.
+  `--connect` also authenticates. Each problem comes with the fix.
+- `repair` removes the duplicated fragments from recordings downloaded over
+  BLE on firmware 1.8.9 before this fix. It follows the MP3 frame chain and
+  only cuts where the chain breaks and 192 bytes repeat the 192 before them.
+  Originals are kept as `<name>.mp3.orig`
+  ([#42](https://github.com/shahcolate/pocket-libre/issues/42)).
+
+### Fixed
+
+- A config file that doesn't parse no longer ends every command in a
+  traceback; the error names the file and how to recover.
+- BLE downloads on firmware 1.8.9 no longer glitch about once a second. The
+  device sends the last notification of every 4 KB block twice, and the
+  duplicate ended up in the MP3. It is now dropped, and the size check counts
+  it so the download still verifies
+  ([#42](https://github.com/shahcolate/pocket-libre/issues/42)).
 - A failed connection in `pair` and `setup` now says why. A BLE timeout has
   no message of its own, so the error used to end at the colon
+  ([#38](https://github.com/shahcolate/pocket-libre/issues/38)).
+- Pairing a factory-reset Pocket now works on Linux by selecting its Bluetooth
+  LE bearer before connecting
   ([#38](https://github.com/shahcolate/pocket-libre/issues/38)).
 
 ## [1.2.0] — 2026-10-12
@@ -383,7 +457,8 @@ All of the below were found in a pre-release audit of `0.1.0`. See
   single-user tool; keep it on loopback.
 - Verified against one device: `PKT01`, firmware 1.3.3.
 
-[Unreleased]: https://github.com/shahcolate/pocket-libre/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/shahcolate/pocket-libre/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/shahcolate/pocket-libre/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/shahcolate/pocket-libre/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/shahcolate/pocket-libre/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/shahcolate/pocket-libre/releases/tag/v1.0.0
