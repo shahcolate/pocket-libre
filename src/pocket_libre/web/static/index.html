@@ -524,7 +524,7 @@ async function fetchLocalRecordings() {
             </div>
             <div style="display:flex;gap:0.5rem">${badges.join(' ')}</div>
           </div>
-          <div class="recording-detail" id="detail-${rec.date}-${rec.timestamp}"></div>
+          <div class="recording-detail" id="detail-${rec.date}-${rec.timestamp}" onclick="event.stopPropagation()"></div>
         </div>`;
     }
     el.innerHTML = html;
