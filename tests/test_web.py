@@ -1,5 +1,7 @@
 """Web API path safety and secret masking."""
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -57,6 +59,12 @@ def test_lists_local_recordings(client):
     r = client.get("/api/local/recordings")
     assert r.status_code == 200
     assert [x["timestamp"] for x in r.json()] == ["20260328001919"]
+
+
+def test_recording_detail_stops_click_propagation():
+    static_html = Path(webapp.__file__).parent / "static" / "index.html"
+    html = static_html.read_text(encoding="utf-8")
+    assert 'onclick="event.stopPropagation()"' in html
 
 
 # ── Path traversal ──────────────────────────────
