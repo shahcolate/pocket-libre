@@ -508,9 +508,14 @@ function addStep(steps, list, name, msg, state) {
     steps[name] = li;
   }
   const li = steps[name];
-  // Mark previous active steps as done
-  if (state === 'active') {
-    list.querySelectorAll('li.active').forEach(l => { if (l !== li) { l.className = 'done'; l.innerHTML = l.innerHTML.replace(/<span class="spinner"><\/span>/, ''); } });
+  // Mark previous active steps as done when another step starts or completes
+  if (state === 'active' || state === 'done') {
+    list.querySelectorAll('li.active').forEach(l => {
+      if (l !== li) {
+        l.className = 'done';
+        l.querySelector('.spinner')?.remove();
+      }
+    });
   }
   const icon = state === 'active' ? '<span class="spinner"></span>' : state === 'done' ? '' : '';
   li.className = state;
