@@ -395,6 +395,21 @@ client's join:
 | `2` | AP up, waiting for a client |
 | `1` | A client has joined: ready for transfer |
 
+**PKT01 with main 1.8.5 and WiFi V3 or V11.** Observed status values were
+`0&3`, `0&2` and `0&1` for startup, waiting and joined. Query
+`APP&WF` to identify the radio (`MCU&WF&V3`). The extra status field
+alone does not identify the audio format.
+
+On both versions, send `APP&U&WIFI` immediately after the size reply. The reported
+size counts only audio bytes. Each frame has a two-byte length (sequence
+plus audio), a two-byte sequence starting at 1, up to 503 audio bytes and
+a three-byte sum of the audio bytes. All integers are big-endian. Stop
+after verifying the advertised audio size. Two recordings matched USB
+copies exactly (22,070 bytes in 44 frames and 30,280 in 61). Sequence
+rollover and large transfers have not been checked on hardware. The
+22,070-byte recording also matched after upgrading the radio to V11.
+Query the version after joining since the previous version may be cached.
+
 **WiFi AP Details (firmware 1.8; 1.7 uses the same address and port):**
 
 | | |

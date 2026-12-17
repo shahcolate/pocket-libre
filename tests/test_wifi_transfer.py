@@ -128,7 +128,8 @@ class FakeDevice:
                 return
             self.reply("MCU&U&WIFIMCU&U&" + str(len(self.staged)))  # two in one notification
             self.writer.write(self.staged + (END_MARKER if self.send_marker else b""))
-            await self.writer.drain()
+            # The client starts reading only after this simulated BLE write returns.
+            # Leave the data queued so a small TCP send buffer cannot deadlock it.
             self.reply("MCU&OFF")
         elif command.startswith("U&"):
             _, _, ts = command.split("&")
@@ -827,3 +828,54 @@ def test_wifi_transfer_records_the_size_of_each_download(monkeypatch, tmp_path):
     book = json.loads((copies[0].parent / DOWNLOADS_FILE).read_text())
     # The stub device lists every recording with duration 0 and sends 3 bytes.
     assert book == {p.name: {"size": 3, "duration_s": 0} for p in copies}
+
+
+def audio_frames(audio):
+    frames = bytearray()
+    for seq, start in enumerate(range(0, len(audio), 503), 1):
+        block = audio[start:start + 503]
+        frames.extend(struct.pack(">HH", len(block) + 2, seq))
+        frames.extend(block)
+        frames.extend(sum(block).to_bytes(3, "big"))
+    return bytes(frames)
+
+
+@pytest.mark.parametrize("version", ["V3", "V11", "V9"])
+async def test_prefixed_status_session(tmp_path, version):
+    class PrefixedDevice(FakeDevice):
+        async def handle(self, command):
+            if command == "WIFIS":
+                self.reply(f"MCU&WIFIS&0&{self.status}")
+            elif command == "WF":
+                self.reply(f"MCU&WF&{version}")
+            elif command == "U&WIFI" and version in ("V3", "V11"):
+                self.staged = audio_frames(self.staged)
+                await super().handle(command)
+            else:
+                await super().handle(command)
+
+    ts = "20261003142550"
+    device = PrefixedDevice(free_port(), files={ts: mp3(22070)}, send_marker=version == "V9")
+    target = tmp_path / "test.mp3"
+    async with session_for(device, FakeHostWifi(device), ready_timeout=2) as session:
+        result = await session.download(Recording("2026-10-03", ts, 0), target)
+    assert result.marker_ok is (None if version in ("V3", "V11") else True)
+    assert target.read_bytes() == device.files[ts]
+
+
+@pytest.mark.parametrize("fault", ["checksum", "order", "length", "short", "overrun"])
+async def test_invalid_frame_preserves_previous_download(tmp_path, fault):
+    audio = mp3(600)
+    data = bytearray(audio_frames(audio))
+    if fault == "short":
+        data.pop()
+    elif fault == "overrun":
+        audio = audio[:-1]
+    else:
+        data[{"checksum": -1, "order": 513, "length": 0}[fault]] ^= 1
+    target = tmp_path / "test.mp3"
+    target.write_bytes(b"existing")
+    with pytest.raises(WifiTransferError):
+        await receive_file(_reader(bytes(data)), len(audio), target, framed_audio=True)
+    assert target.read_bytes() == b"existing"
+    assert not list(tmp_path.glob("*.part"))

@@ -1800,7 +1800,7 @@ def wifi_transfer(ctx, address: str | None, session_key: str | None, date: str |
                             f"\n    [green]Saved {result.size:,} bytes to {result.path} "
                             f"({rate:,.0f} KB/s)[/green]"
                         )
-                        if not result.marker_ok:
+                        if result.marker_ok is False:
                             console.print("    [yellow]The end marker was missing; the file "
                                           "has the full size the device reported.[/yellow]")
                         done += 1

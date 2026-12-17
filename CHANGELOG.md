@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- WiFi transfers on a PKT01 with main firmware 1.8.5 and WiFi V3 or V11 now
+  recognize the joined status and verify each audio frame. Reading the
+  frames as raw MP3 can produce a corrupt file of the expected size.
+
 - **`delete --downloaded` kept recordings downloaded with the web UI.** The
   web UI's download, process and sync saved the file without the record of a
   checked download that `delete` relies on. They now save it the way the
