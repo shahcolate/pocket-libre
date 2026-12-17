@@ -292,7 +292,7 @@ class TransferResult:
     path: Path
     size: int
     seconds: float
-    marker_ok: bool
+    marker_ok: bool | None  # None for framed audio, which uses per-frame checksums
 
 
 async def open_transfer_socket(host: str = DEFAULT_HOST, port: int = TRANSFER_PORT,
@@ -332,6 +332,21 @@ def _transfer_failed(received: int, message: str) -> WifiTransferError:
     return error(message)
 
 
+async def _read_audio_frame(reader: asyncio.StreamReader, sequence: int, remaining: int) -> bytes:
+    """Frame length includes the sequence number but excludes the checksum."""
+    header = await reader.readexactly(4)
+    length = int.from_bytes(header[:2], "big") - 2
+    if not 1 <= length <= min(remaining, 503):
+        raise WifiTransferError(f"Invalid audio length: {length}")
+    if int.from_bytes(header[2:], "big") != sequence:
+        raise WifiTransferError(f"Expected audio frame {sequence}")
+    frame = await reader.readexactly(length + 3)
+    audio = frame[:-3]
+    if sum(audio) != int.from_bytes(frame[-3:], "big"):
+        raise WifiTransferError(f"Checksum mismatch in audio frame {sequence}")
+    return audio
+
+
 async def receive_file(
     reader: asyncio.StreamReader,
     size: int,
@@ -340,13 +355,15 @@ async def receive_file(
     idle_timeout: float = 15.0,
     marker_timeout: float = 3.0,
     progress_callback: Callable[[int, int], None] | None = None,
-) -> bool:
+    *, framed_audio: bool = False,
+) -> bool | None:
     """Read exactly `size` bytes of file into `out_path`, then the end marker.
 
     Writes to `<out_path>.part` and moves it into place only once all `size`
     bytes arrived, so an interrupted transfer never leaves a truncated .mp3.
     Returns whether the 10-byte end marker followed; a missing marker is
-    reported but does not fail an otherwise complete file.
+    reported but does not fail an otherwise complete file. Framed audio returns None
+    after verifying all frame checksums.
     """
     out_path = Path(out_path)
     partial = out_path.with_suffix(out_path.suffix + ".part")
@@ -357,9 +374,18 @@ async def receive_file(
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with partial.open("wb") as fh:
             timeout = first_byte_timeout
+            sequence = 1
             while received < size:
                 try:
-                    chunk = await asyncio.wait_for(reader.read(65536), timeout)
+                    if framed_audio:
+                        chunk = await asyncio.wait_for(
+                            _read_audio_frame(reader, sequence, size - received), timeout
+                        )
+                        sequence = (sequence + 1) % 65536
+                    else:
+                        chunk = await asyncio.wait_for(reader.read(65536), timeout)
+                except asyncio.IncompleteReadError as e:
+                    raise _transfer_failed(received, f"Incomplete audio frame at byte {received}") from e
                 except asyncio.TimeoutError:
                     what = "no data" if received == 0 else f"stalled at {received:,} bytes"
                     raise WifiTransferError(
@@ -383,7 +409,7 @@ async def receive_file(
                 received += len(body)
                 if progress_callback:
                     progress_callback(received, size)
-        while len(tail) < len(END_MARKER):
+        while not framed_audio and len(tail) < len(END_MARKER):
             try:
                 chunk = await asyncio.wait_for(reader.read(len(END_MARKER) - len(tail)), marker_timeout)
             except (asyncio.TimeoutError, OSError):
@@ -402,7 +428,7 @@ async def receive_file(
     if size and not head.startswith(MP3_SYNC_WORD[:1]):
         console.print(f"[yellow]{out_path.name} does not start with an MP3 frame "
                       f"({head.hex()}).[/yellow]")
-    return tail[: len(END_MARKER)] == END_MARKER
+    return None if framed_audio else tail[: len(END_MARKER)] == END_MARKER
 
 
 class WifiSession:
@@ -441,6 +467,7 @@ class WifiSession:
         self.ready_timeout = ready_timeout
         self.heartbeat = heartbeat
         self.status_interval = status_interval
+        self.framed_audio = False
         self.switch_delay = switch_delay
         self.files_per_session = files_per_session
         self.connect_wait = connect_wait
@@ -499,12 +526,20 @@ class WifiSession:
                 )
             remaining = raised_at + self.ready_timeout - time.monotonic()
             ready = await self.cmd.wait_for_message(
-                "WIFIS", since, timeout=max(0.1, remaining), accept=lambda v: v.strip() == "1"
+                "WIFIS", since, timeout=max(0.1, remaining), accept=lambda v: v.strip() in ("1", "0&1")
             )
             if ready is None:
                 raise WifiTransferError("The device never reported a client (WIFIS=1).")
         finally:
             poll.cancel()
+        # Check the radio version rather than guessing framing from the
+        # status alone. Newer radios can share the same main firmware.
+        self.framed_audio = False
+        if ready.strip() == "0&1":
+            version = await self.cmd.request("WF", "WF", timeout=5.0)
+            if not version:
+                raise WifiTransferError("Could not identify the WiFi firmware.")
+            self.framed_audio = version.strip().upper() in ("V3", "V11")
         self.connections = 0
         self.ap_starts += 1
         self.log(f"On {self.ssid}; the device reports the client.")
@@ -579,10 +614,12 @@ class WifiSession:
             if value is None:
                 raise WifiTransferError("The device did not answer the file request (MCU&U).")
             size = int(value)
-            await asyncio.sleep(self.switch_delay)
+            if not self.framed_audio:
+                await asyncio.sleep(self.switch_delay)
             switched = await self.cmd.send_nowait("U&WIFI")
             marker_ok = await receive_file(
                 reader, size, out_path,
+                framed_audio=self.framed_audio,
                 first_byte_timeout=self.first_byte_timeout,
                 idle_timeout=self.idle_timeout,
                 progress_callback=progress_callback,
