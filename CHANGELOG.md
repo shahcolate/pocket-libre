@@ -21,6 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   time with `delete --date … --timestamp …`, or remove the local copy and sync
   again.
 
+- On Linux, Pocket Libre can now connect directly over Bluetooth Low Energy
+  when BlueZ exposes separate connections for Classic and Low Energy but
+  rejects the preferred bearer setting. This fixes a timeout on BlueZ 5.88.
+
 ## [1.3.0] — 2026-11-16
 
 Summaries, analyses, chat and speaker labels can run on a model on your own
