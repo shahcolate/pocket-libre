@@ -95,6 +95,16 @@ Speaker identification is optional and pulls in PyTorch:
 pip install -e ".[diarize]"
 ```
 
+The extra pins a tested combination — pyannote.audio 3.x, torch and torchaudio
+below 2.6, `huggingface_hub` below 1.0. Newer versions install fine and then
+fail at runtime (pyannote 4.x renamed the token argument, torch 2.6 refuses the
+3.1 checkpoints, torchaudio 2.9 dropped `AudioMetaData`), so don't lift the
+bounds without testing diarization end to end. On Windows, pyannote 4.x also
+needs FFmpeg's full-shared DLLs on `PATH` for torchcodec; the pinned 3.x stack
+does not. Diarization falls back to Claude and then to a heuristic if the model
+won't load, so a mismatch costs you speaker labels, not the transcript.
+See [#57](https://github.com/shahcolate/pocket-libre/issues/57).
+
 ## Setup
 
 ```bash
