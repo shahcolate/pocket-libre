@@ -370,6 +370,27 @@ class PocketCommander:
         self._block_tail: bytes | None = None
         self._max_packet = 0
 
+    async def _subscribe(self, char: str, callback, attempts: int = 3) -> None:
+        """start_notify, retried on a connection that is still up.
+
+        On Windows this intermittently fails with a WinRT error on a link
+        that is otherwise fine — "object was closed" (-2147483629) or
+        "operation canceled" (-2147023673) — and an immediate retry
+        succeeds. Seen across adapters, most often on Realtek ones
+        (issue #49). A client that has actually dropped raises straight
+        through, so a real failure is not retried three times.
+        """
+        for attempt in range(1, attempts + 1):
+            try:
+                await self.client.start_notify(char, callback)
+                return
+            except Exception as e:
+                if attempt == attempts or not getattr(self.client, "is_connected", True):
+                    raise
+                console.print(f"[dim]Subscribing to notifications failed ({e}); "
+                              f"retrying ({attempt}/{attempts - 1})...[/dim]")
+                await asyncio.sleep(0.5)
+
     async def __aenter__(self):
         # Scan first to ensure the device is discovered by CoreBluetooth
         from bleak import BleakScanner
@@ -391,9 +412,7 @@ class PocketCommander:
         await self.client.connect()
 
         # Subscribe to command responses
-        await self.client.start_notify(
-            CMD_NOTIFY_CHAR, self._on_response
-        )
+        await self._subscribe(CMD_NOTIFY_CHAR, self._on_response)
         return self
 
     async def __aexit__(self, *args):
@@ -487,7 +506,7 @@ class PocketCommander:
         with MCU&OFF. The WiFi switch (APP&U&WIFI) needs a running Bluetooth
         transfer to switch, so the WiFi path subscribes and discards.
         """
-        await self.client.start_notify(AUDIO_NOTIFY_CHAR, self._discard_audio)
+        await self._subscribe(AUDIO_NOTIFY_CHAR, self._discard_audio)
 
     async def stop_audio_sink(self) -> None:
         try:
@@ -756,7 +775,7 @@ class PocketCommander:
         self._block_fill = 0
         self._block_tail = None
         self._max_packet = 0
-        await self.client.start_notify(AUDIO_NOTIFY_CHAR, self._on_audio)
+        await self._subscribe(AUDIO_NOTIFY_CHAR, self._on_audio)
 
         # Request the file
         cmd = f"U&{recording.date}&{recording.timestamp}"

@@ -622,3 +622,64 @@ def test_forget_download_leaves_no_manifest_where_there_was_none(tmp_path):
 
     forget_download(path)
     assert not (elsewhere / DOWNLOADS_FILE).exists()
+
+
+# ── Flaky WinRT notification setup (issue #49) ──
+
+
+@pytest.mark.asyncio
+async def test_subscribing_is_retried_when_the_link_is_still_up():
+    """On Windows start_notify intermittently fails on a working connection
+    and an immediate retry succeeds."""
+    cmd = PocketCommander("AA:BB:CC:DD:EE:FF")
+    tries = []
+
+    class Client:
+        is_connected = True
+
+        async def start_notify(self, char, callback):
+            tries.append(char)
+            if len(tries) < 3:
+                raise OSError(-2147483629, "The object was closed.")
+
+    cmd.client = Client()
+    await cmd._subscribe("char", lambda *a: None)
+    assert len(tries) == 3
+
+
+@pytest.mark.asyncio
+async def test_subscribing_gives_up_once_the_link_is_gone():
+    """A client that really dropped must raise straight through, not be
+    retried three times."""
+    cmd = PocketCommander("AA:BB:CC:DD:EE:FF")
+    tries = []
+
+    class Client:
+        is_connected = False
+
+        async def start_notify(self, char, callback):
+            tries.append(char)
+            raise OSError(-2147483629, "The object was closed.")
+
+    cmd.client = Client()
+    with pytest.raises(OSError):
+        await cmd._subscribe("char", lambda *a: None)
+    assert len(tries) == 1
+
+
+@pytest.mark.asyncio
+async def test_subscribing_raises_the_last_error_after_every_attempt():
+    cmd = PocketCommander("AA:BB:CC:DD:EE:FF")
+    tries = []
+
+    class Client:
+        is_connected = True
+
+        async def start_notify(self, char, callback):
+            tries.append(char)
+            raise OSError(-2147023673, "The operation was canceled.")
+
+    cmd.client = Client()
+    with pytest.raises(OSError, match="canceled"):
+        await cmd._subscribe("char", lambda *a: None)
+    assert len(tries) == 3

@@ -1645,9 +1645,10 @@ def wifi_discover(host: str | None, start_port: int, end_port: int, force: bool)
               help="Output directory for all recordings (default: the configured one).")
 @click.option("--overwrite", is_flag=True, help="Download files that already exist again.")
 @click.option("--wifi", "wifi_backend", default="auto",
-              type=click.Choice(["auto", "networkmanager", "netsh", "manual"]),
+              type=click.Choice(["auto", "networkmanager", "netsh", "networksetup", "manual"]),
               help="How to join the device's network: NetworkManager (Linux), netsh "
-                   "(Windows), or manual (you join it yourself). Default: by OS.")
+                   "(Windows), networksetup (macOS), or manual (you join it yourself). "
+                   "Default: by OS.")
 @click.option("--iface", default=None, help="WiFi interface to use (default: the first one).")
 @click.option("--force", is_flag=True, help="Run on firmware other than 1.7 or 1.8.")
 @click.option("--delete-after", is_flag=True,
@@ -1673,8 +1674,9 @@ def wifi_transfer(ctx, address: str | None, session_key: str | None, date: str |
     restarted in between (about 15 s each time).
 
     \b
-    Joining needs NetworkManager on Linux or netsh on Windows; on macOS (or
-    with --wifi manual) you join the network yourself when asked.
+    Joining needs NetworkManager on Linux, netsh on Windows, or networksetup
+    on macOS. With --wifi manual you join the network yourself when asked,
+    which works anywhere.
     """
     from bleak.exc import BleakError
 

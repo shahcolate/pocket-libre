@@ -9,9 +9,10 @@ created before the access point is raised (prepare), and join() keeps waiting un
 deadline without ever re-issuing a connect while one is still in progress — doing that
 disconnects and reconnects, and the recorder drops its transfer socket when its client leaves.
 
-Backends: NetworkManager (Linux, nmcli), netsh (Windows), and manual (any OS: the user joins
-by hand while we wait for an address on the recorder's subnet). Ported from the
-pocket-wifi-probe research tool, where this logic did every join of the firmware 1.8 runs.
+Backends: NetworkManager (Linux, nmcli), netsh (Windows), networksetup (macOS), and manual
+(any OS: the user joins by hand while we wait for an address on the recorder's subnet).
+Ported from the pocket-wifi-probe research tool, where this logic did every join of the
+firmware 1.8 runs. The macOS backend has not yet been confirmed against a real device.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
 IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
 
 PROFILE = "pocket-libre"
 
@@ -352,6 +354,131 @@ def windows_profile(ssid: str, password: str) -> str:
 """
 
 
+def parse_hardware_ports(text: str) -> list[dict]:
+    """Parses `networksetup -listallhardwareports` into {port, device} entries."""
+    ports, current = [], {}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key == "Hardware Port":
+            if current.get("device"):
+                ports.append(current)
+            current = {"port": value}
+        elif key == "Device" and current:
+            current["device"] = value
+    if current.get("device"):
+        ports.append(current)
+    return ports
+
+
+def wifi_device(text: str) -> str | None:
+    """The device of the Wi-Fi port in `networksetup -listallhardwareports`.
+
+    The interface is not always en0, and older machines call the port AirPort.
+    """
+    ports = parse_hardware_ports(text)
+    for want in ("wi-fi", "airport"):
+        for entry in ports:
+            if entry["port"].strip().lower() == want:
+                return entry["device"]
+    return None
+
+
+def parse_current_network(text: str) -> str | None:
+    """The SSID in `networksetup -getairportnetwork`, or None when not joined."""
+    for line in text.splitlines():
+        label, sep, ssid = line.partition(":")
+        if sep and label.strip().endswith("Network"):
+            ssid = ssid.strip()
+            return ssid or None
+    return None
+
+
+class Networksetup(HostWifi):
+    """macOS (networksetup).
+
+    macOS has no temporary-profile concept to create up front, so prepare()
+    only remembers the password and join() does the work. networksetup blocks
+    until a join finishes, so two of them can never overlap; what broke
+    transfers in @shageman's firmware 1.7 run was re-issuing the join every
+    few seconds while the access point was still starting (issue #17), so a
+    failed attempt waits REJOIN_PAUSE before the next one.
+
+    Not yet confirmed against a real device from a Mac.
+    """
+    name = "networksetup"
+
+    # Long enough that a failed attempt is not "every few seconds".
+    REJOIN_PAUSE = 5.0
+
+    def __init__(self, host: str, iface: str | None, log: Log):
+        super().__init__(host, iface, log)
+        self.password = ""
+
+    async def setup(self) -> None:
+        if self.iface is None:
+            r = await run("networksetup", "-listallhardwareports")
+            if not r.ok:
+                raise HostWifiError(f"networksetup is not usable: {r.text()}")
+            self.iface = wifi_device(r.out)
+            if self.iface is None:
+                raise HostWifiError(
+                    "No Wi-Fi interface found by networksetup. Pass --wifi-iface with the "
+                    "device from `networksetup -listallhardwareports`, or use --wifi manual."
+                )
+        self.log("wifi", f"using {self.iface}")
+        r = await run("networksetup", "-getairportnetwork", self.iface, timeout=10)
+        self.original = parse_current_network(r.out) if r.ok else None
+        if self.original:
+            self.log("wifi", f"currently on '{self.original}'")
+        else:
+            self.log("wifi", f"{self.iface} is not connected to anything now")
+
+    async def prepare(self, ssid: str, password: str) -> None:
+        self.password = password
+
+    async def join(self, ssid: str, deadline: float) -> bool:
+        attempt = 0
+        while True:
+            if await self.wait_for_address(0):
+                return True
+            attempt += 1
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            r = await run("networksetup", "-setairportnetwork", self.iface, ssid,
+                          self.password, timeout=max(10.0, min(remaining, 30.0)))
+            # The access point may still be coming up when the first attempt
+            # goes out: WIFIS only reports ready once a client has joined, so
+            # this runs before the device confirms it is listening.
+            if r.ok and await self.wait_for_address(min(10.0, max(0.0, deadline - time.monotonic()))):
+                self.log("wifi", f"joined {ssid} on attempt {attempt}")
+                return True
+            detail = r.text().splitlines()[-1] if r.text() else str(r.code)
+            self.log("wifi", f"join attempt {attempt}: {detail}")
+            if time.monotonic() + self.REJOIN_PAUSE >= deadline:
+                return False
+            await asyncio.sleep(self.REJOIN_PAUSE)
+
+    async def leave(self) -> None:
+        """Nothing to do: the access point going down drops this machine, and
+        recent macOS has no unprivileged way to disconnect an interface."""
+
+    async def restore(self) -> None:
+        if not self.original:
+            return
+        # Rejoining by name uses the password already in the keychain. In the
+        # 1.7 run this answered with error -3900 and macOS rejoined the usual
+        # network by itself once the access point went down (issue #17), so a
+        # failure here is reported and not treated as fatal.
+        r = await run("networksetup", "-setairportnetwork", self.iface, self.original, timeout=40)
+        if r.ok:
+            self.log("wifi", f"rejoined '{self.original}'")
+        else:
+            self.log("wifi", f"could not rejoin '{self.original}' ({r.text() or r.code}); "
+                             "macOS usually rejoins it by itself once the access point is down")
+
+
 class Manual(HostWifi):
     """Any OS: the user joins by hand while the probe waits for an address on the subnet."""
     name = "manual"
@@ -372,8 +499,12 @@ class Manual(HostWifi):
 
 def backend(kind: str, host: str, iface: str | None, log: Log) -> HostWifi:
     if kind == "auto":
-        kind = "netsh" if IS_WINDOWS else "networkmanager" if sys.platform.startswith("linux") else "manual"
-    cls = {"networkmanager": NetworkManager, "netsh": Netsh, "manual": Manual}.get(kind)
+        kind = ("netsh" if IS_WINDOWS
+                else "networkmanager" if sys.platform.startswith("linux")
+                else "networksetup" if IS_MACOS
+                else "manual")
+    cls = {"networkmanager": NetworkManager, "netsh": Netsh,
+           "networksetup": Networksetup, "manual": Manual}.get(kind)
     if cls is None:
         raise HostWifiError(f"Unknown WiFi backend {kind}")
     return cls(host, iface, log)

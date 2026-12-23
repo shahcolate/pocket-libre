@@ -20,6 +20,7 @@ they pin the client to the behaviour that was measured.
 import asyncio
 import socket
 import struct
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -910,3 +911,192 @@ def test_wifi_transfer_of_one_recording_writes_no_manifest(monkeypatch, tmp_path
     assert out.exists()
     assert not (out.parent / DOWNLOADS_FILE).exists()
     assert list(tmp_path.rglob(DOWNLOADS_FILE)) == []
+
+
+# ── macOS: networksetup (issue #17) ─────────────
+
+
+HARDWARE_PORTS = """Hardware Port: Ethernet
+Device: en3
+Ethernet Address: 00:11:22:33:44:55
+
+Hardware Port: Thunderbolt Bridge
+Device: bridge0
+Ethernet Address: 66:77:88:99:aa:bb
+
+Hardware Port: Wi-Fi
+Device: en1
+Ethernet Address: cc:dd:ee:ff:00:11
+
+VLAN Configurations
+"""
+
+
+def test_the_wifi_device_is_found_and_is_not_assumed_to_be_en0():
+    from pocket_libre.hostwifi import parse_hardware_ports, wifi_device
+
+    assert wifi_device(HARDWARE_PORTS) == "en1"
+    assert {p["port"] for p in parse_hardware_ports(HARDWARE_PORTS)} == {
+        "Ethernet", "Thunderbolt Bridge", "Wi-Fi"}
+
+
+def test_an_older_mac_calls_the_port_airport():
+    from pocket_libre.hostwifi import wifi_device
+
+    assert wifi_device("Hardware Port: AirPort\nDevice: en0\n") == "en0"
+    assert wifi_device("Hardware Port: Ethernet\nDevice: en0\n") is None
+
+
+def test_the_current_network_is_read_or_absent():
+    from pocket_libre.hostwifi import parse_current_network
+
+    assert parse_current_network("Current Wi-Fi Network: Home Net\n") == "Home Net"
+    assert parse_current_network("You are not associated with an AirPort network.\n") is None
+
+
+def _mac_backend(monkeypatch, calls, results, on_ap=None):
+    """A macOS backend whose `networksetup` calls are recorded and answered
+    from `results` (keyed by the subcommand), and whose view of the subnet is
+    `on_ap` (a list consumed per check, or None for never joined)."""
+    from pocket_libre import hostwifi
+
+    async def fake_run(*args, timeout=30.0):
+        calls.append(args)
+        return results.get(args[1], hostwifi.Result(0, "", ""))
+
+    monkeypatch.setattr(hostwifi, "run", fake_run)
+    monkeypatch.setattr(hostwifi.asyncio, "sleep", _no_sleep)
+    host = hostwifi.Networksetup("192.168.4.1", None, lambda kind, text: None)
+    states = list(on_ap or [])
+    monkeypatch.setattr(host, "on_ap", lambda: states.pop(0) if states else None)
+    return host
+
+
+async def _no_sleep(seconds):
+    return None
+
+
+@pytest.mark.asyncio
+async def test_setup_finds_the_interface_and_remembers_the_network(monkeypatch):
+    from pocket_libre.hostwifi import Result
+
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {
+        "-listallhardwareports": Result(0, HARDWARE_PORTS, ""),
+        "-getairportnetwork": Result(0, "Current Wi-Fi Network: Home Net\n", ""),
+    })
+    await host.setup()
+
+    assert host.iface == "en1"
+    assert host.original == "Home Net"
+    assert ("networksetup", "-getairportnetwork", "en1") in calls
+
+
+@pytest.mark.asyncio
+async def test_setup_explains_itself_when_there_is_no_wifi_port(monkeypatch):
+    from pocket_libre.hostwifi import HostWifiError, Result
+
+    host = _mac_backend(monkeypatch, [], {
+        "-listallhardwareports": Result(0, "Hardware Port: Ethernet\nDevice: en3\n", ""),
+    })
+    with pytest.raises(HostWifiError, match="No Wi-Fi interface"):
+        await host.setup()
+
+
+@pytest.mark.asyncio
+async def test_joining_issues_setairportnetwork_once(monkeypatch):
+    """Re-issuing the join while the AP was starting broke transfers in the
+    field, so one success must not be followed by another attempt."""
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {}, on_ap=[None, "192.168.4.2"])
+    host.iface, host.password = "en1", "secret12"
+
+    assert await host.join("PKT01_AP", time.monotonic() + 30) is True
+    joins = [c for c in calls if c[1] == "-setairportnetwork"]
+    assert joins == [("networksetup", "-setairportnetwork", "en1", "PKT01_AP", "secret12")]
+
+
+@pytest.mark.asyncio
+async def test_joining_does_not_run_the_command_when_already_on_the_subnet(monkeypatch):
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {}, on_ap=["192.168.4.2"])
+    host.iface, host.password = "en1", "secret12"
+
+    assert await host.join("PKT01_AP", time.monotonic() + 30) is True
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_join_waits_before_trying_again(monkeypatch):
+    """A retry is allowed, but not every few seconds: that is what made the
+    1.7 transfers fail."""
+    from pocket_libre import hostwifi
+    from pocket_libre.hostwifi import Result
+
+    calls, slept = [], []
+    host = _mac_backend(monkeypatch, calls, {
+        "-setairportnetwork": Result(1, "", "Could not find network PKT01_AP."),
+    })
+    host.iface, host.password = "en1", "secret12"
+    # Shortened so the test doesn't wait out a real pause; that the pause is
+    # long in production is asserted separately below.
+    host.REJOIN_PAUSE = 0.01
+
+    async def record_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(hostwifi.asyncio, "sleep", record_sleep)
+
+    assert await host.join("PKT01_AP", time.monotonic() + 0.08) is False
+    assert len([c for c in calls if c[1] == "-setairportnetwork"]) >= 2
+    assert slept == [host.REJOIN_PAUSE] * len(slept), slept
+    # The field report's rule: not "every few seconds".
+    assert hostwifi.Networksetup.REJOIN_PAUSE >= 5.0
+
+
+@pytest.mark.asyncio
+async def test_leaving_runs_nothing(monkeypatch):
+    """The AP going down drops this machine; recent macOS has no unprivileged
+    disconnect."""
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {})
+    host.iface = "en1"
+    await host.leave()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_restore_rejoins_by_name_and_tolerates_error_3900(monkeypatch):
+    """The 1.7 run saw -3900 here and macOS rejoined by itself anyway."""
+    from pocket_libre.hostwifi import Result
+
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {
+        "-setairportnetwork": Result(1, "", "Error: -3900"),
+    })
+    host.iface, host.original = "en1", "Home Net"
+
+    await host.restore()  # must not raise
+    assert ("networksetup", "-setairportnetwork", "en1", "Home Net") in calls
+
+
+@pytest.mark.asyncio
+async def test_restore_does_nothing_when_nothing_was_joined(monkeypatch):
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {})
+    host.iface, host.original = "en1", None
+    await host.restore()
+    assert calls == []
+
+
+def test_macos_picks_the_networksetup_backend(monkeypatch):
+    from pocket_libre import hostwifi
+
+    monkeypatch.setattr(hostwifi, "IS_WINDOWS", False)
+    monkeypatch.setattr(hostwifi, "IS_MACOS", True)
+    monkeypatch.setattr(hostwifi.sys, "platform", "darwin")
+    chosen = hostwifi.backend("auto", "192.168.4.1", None, lambda *a: None)
+    assert isinstance(chosen, hostwifi.Networksetup)
+    # manual stays available everywhere
+    assert isinstance(hostwifi.backend("manual", "192.168.4.1", None, lambda *a: None),
+                      hostwifi.Manual)

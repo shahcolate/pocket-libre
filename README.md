@@ -384,11 +384,14 @@ What it does:
 
 Requirements and caveats:
 
-- **Joining the network automatically** needs NetworkManager on Linux, or
-  netsh on Windows. On macOS, or with `--wifi manual`, the command prints the
-  network name and password, and you join it yourself while it waits. The
-  network is hidden, so on macOS that's **Other Network…** in the WiFi menu,
-  once per access-point session: before every file on firmware 1.7.
+- **Joining the network automatically** needs NetworkManager on Linux, netsh on
+  Windows, or networksetup on macOS. The macOS backend is new and has not yet
+  been confirmed against a real device
+  ([#17](https://github.com/shahcolate/pocket-libre/issues/17)) — if it gives
+  you trouble, `--wifi manual` prints the network name and password and waits
+  while you join it yourself. The network is hidden, so joining by hand means
+  **Other Network…** in the WiFi menu, once per access-point session: before
+  every file on firmware 1.7.
 - **While it runs, this machine has no internet over WiFi.** With Ethernet
   connected you keep internet over the cable. On Linux, the temporary profile
   doesn't take over the default route.
@@ -418,7 +421,21 @@ background.
 **`wifi-transfer` can't join the network.** The access point is hidden, so it
 won't show up in a WiFi scan; that is expected. On Linux, check that
 NetworkManager manages your WiFi interface (`nmcli device`), or pick one with
-`--iface`. As a fallback, `--wifi manual` lets you join it yourself.
+`--iface`. On macOS, check which device is the WiFi one
+(`networksetup -listallhardwareports`) and pass it with `--iface` if the
+command picked the wrong one. As a fallback, `--wifi manual` lets you join it
+yourself.
+
+**Connecting fails on and off, on Windows.** Subscribing to notifications
+sometimes fails with a WinRT error — `WinError -2147483629` ("object was
+closed") or `-2147023673` ("operation canceled") — on a link that is otherwise
+fine, and `status` or **Test connection** then reports an authentication
+failure. Those subscriptions are now retried, which clears most of it. If it
+persists, the adapter is worth suspecting before the device: one report traced
+repeated failures to a TP-Link Archer TX20E (Realtek RTL8852B) and they went
+away entirely with an Intel AX210
+([#49](https://github.com/shahcolate/pocket-libre/issues/49)). The same device
+working from another machine is a good sign that's what you're looking at.
 
 **`pocket-libre scan` finds nothing.** Make sure the device is on and not
 connected to the vendor app — it accepts one BLE connection at a time, so
