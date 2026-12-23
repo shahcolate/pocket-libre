@@ -100,16 +100,61 @@ class Recording:
 DOWNLOADS_FILE = ".downloads.json"
 
 
-def _downloads(directory: Path) -> dict:
+def _read_downloads(directory: Path) -> dict | None:
+    """The records in `directory`: {} if there are none, None if the file is
+    there but can't be read as records."""
     try:
-        entries = json.loads((directory / DOWNLOADS_FILE).read_text())
-    except (OSError, ValueError):
+        text = (directory / DOWNLOADS_FILE).read_text()
+    except FileNotFoundError:
         return {}
-    return entries if isinstance(entries, dict) else {}
+    except OSError:
+        return None
+    try:
+        entries = json.loads(text)
+    except ValueError:
+        return None
+    return entries if isinstance(entries, dict) else None
+
+
+def _downloads(directory: Path) -> dict:
+    """The records in `directory`, treating unreadable ones as none.
+
+    Readers err towards "no record", which never counts as a verified copy,
+    so an unreadable file keeps recordings rather than deleting them.
+    """
+    return _read_downloads(directory) or {}
+
+
+def load_downloads(directory) -> dict:
+    """The records in `directory`, to hand to needs_download() and
+    has_complete_copy() when checking several recordings in one folder.
+
+    Each of those reads the whole file when it isn't given one, so a caller
+    looping over a date's recordings would otherwise re-read it per file
+    (issue #32).
+    """
+    return _downloads(Path(directory))
 
 
 def _set_entry(path: Path, entry: dict) -> None:
-    entries = _downloads(path.parent)
+    entries = _read_downloads(path.parent)
+    if entries is None:
+        # Writing a fresh file here would drop every {"verified": false} mark
+        # in this folder, so those copies would never be downloaded again.
+        # Keep the bad file instead of silently replacing it (issue #32).
+        kept = path.parent / f"{DOWNLOADS_FILE}.corrupt"
+        try:
+            (path.parent / DOWNLOADS_FILE).replace(kept)
+            console.print(
+                f"[yellow]{path.parent / DOWNLOADS_FILE} could not be read; kept it as "
+                f"{kept.name}.[/yellow] [dim]Recordings it marked as unchecked will look "
+                "downloaded; delete the copies you want fetched again.[/dim]"
+            )
+        except OSError as e:
+            raise OSError(
+                f"{path.parent / DOWNLOADS_FILE} could not be read or moved aside: {e}"
+            ) from e
+        entries = {}
     entries[path.name] = entry
     # A temp name of its own: another process may be saving to this date too.
     # If both do, one record can be lost, which only keeps a recording. Opened
@@ -162,20 +207,50 @@ def save_recording(path, data: bytes, verified: bool, recording: Recording) -> N
         record_download(path, len(data), recording.duration_s)
 
 
-def needs_download(path) -> bool:
-    """True if `path` is missing, or holds a download marked unverified.
+def forget_download(path) -> None:
+    """If `path` already has a record, mark it unverified.
+
+    For a writer that puts unchecked bytes at a path that may hold a
+    recorded copy (`download --output` into the library). Leaving the old
+    {size, duration_s} attached would let `delete` treat the new file as a
+    verified copy of the recording (issue #32). Does nothing where there is
+    no record, so it leaves no manifest in an arbitrary directory.
+    """
+    path = Path(path)
+    if isinstance(_downloads(path.parent).get(path.name), dict):
+        mark_unverified(path)
+
+
+def needs_download(path, listed: "Recording | None" = None,
+                   entries: dict | None = None) -> bool:
+    """True if `path` is missing, or holds a download marked unverified, or
+    holds one recorded against a different duration than `listed` has now.
 
     A file without any record (one from before records were kept) counts as
-    downloaded, as it always has.
+    downloaded, as it always has. Pass `entries` from load_downloads() to
+    check several recordings in one folder without re-reading the file.
     """
     path = Path(path)
     if not path.exists():
         return True
-    entry = _downloads(path.parent).get(path.name)
-    return isinstance(entry, dict) and entry.get("verified") is False
+    if entries is None:
+        entries = _downloads(path.parent)
+    entry = entries.get(path.name)
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("verified") is False:
+        return True
+    if listed is not None:
+        # The recording grew after it was downloaded, or its name was reused:
+        # has_complete_copy() rightly refuses to delete it, so without this
+        # the device's copy is stuck there forever (issue #32).
+        duration_s = entry.get("duration_s")
+        if isinstance(duration_s, int) and duration_s != listed.duration_s:
+            return True
+    return False
 
 
-def has_complete_copy(path, listed: Recording) -> bool:
+def has_complete_copy(path, listed: Recording, entries: dict | None = None) -> bool:
     """True if `path` is a verified download of the recording the device lists
     now as `listed`.
 
@@ -185,10 +260,14 @@ def has_complete_copy(path, listed: Recording) -> bool:
     without a record (downloaded before records were kept, which older
     versions may have saved cut short, or put there by something else) never
     counts, whatever its size. Deleting from the device can't be undone, so
-    this errs towards keeping recordings.
+    this errs towards keeping recordings. Pass `entries` from
+    load_downloads() to check several recordings in one folder without
+    re-reading the file.
     """
     path = Path(path)
-    entry = _downloads(path.parent).get(path.name)
+    if entries is None:
+        entries = _downloads(path.parent)
+    entry = entries.get(path.name)
     if not isinstance(entry, dict):
         return False
     size, duration_s = entry.get("size"), entry.get("duration_s")
@@ -857,8 +936,9 @@ async def download_checked(
     Returns (MP3 bytes trimmed to the sync word, verified), or (b"", False)
     on total failure. Verified means the device announced a size and exactly
     that many bytes arrived; only then may the size be recorded for deleting
-    (save_recording). An attempt without an announced size is retried; if
-    every attempt lacks one, the last data is returned unverified.
+    (save_recording). An attempt that announced no size, or delivered more
+    than it announced, is retried; if every attempt does, the last data is
+    returned unverified.
     """
     from pocket_libre.protocol import MP3_SYNC_WORD
 
@@ -886,11 +966,24 @@ async def download_checked(
                 # it is checked against what arrived, not what was kept.
                 expected_size = cmd.last_expected_size
                 received = cmd.last_received_size
-                if cmd._disconnected or received < expected_size:
-                    console.print(
-                        f"[yellow]Incomplete transfer: {received:,} of "
-                        f"{expected_size:,} bytes[/yellow]"
-                    )
+                if cmd._disconnected or (expected_size > 0 and received != expected_size):
+                    # More than announced is as wrong as less: the extra bytes
+                    # are unaccounted for, so the copy can't be verified. It
+                    # used to be returned unverified at once, which left every
+                    # later sync and watch poll downloading it again and
+                    # re-running transcription (issue #32).
+                    if 0 < expected_size < received:
+                        what = (f"Oversized transfer: {received:,} bytes for an announced "
+                                f"{expected_size:,}")
+                        # Kept as a last resort, like an unannounced size
+                        # below: the audio is probably fine, it just can't be
+                        # verified. Trimmed here because the trim below is
+                        # only reached by a transfer that checked out.
+                        start = data.find(MP3_SYNC_WORD)
+                        unverified = data[start:] if start > 0 else data
+                    else:
+                        what = f"Incomplete transfer: {received:,} of {expected_size:,} bytes"
+                    console.print(f"[yellow]{what}[/yellow]")
                     continue
 
                 # Checked against the raw transfer, before the trim below.

@@ -512,7 +512,8 @@ def _flat(result) -> str:
 
 
 def run_wifi_transfer(monkeypatch, tmp_path, second_download_fails=None,
-                      firmware="1.8.0", args=(), sessions=None, fetched=None):
+                      firmware="1.8.0", args=(), sessions=None, fetched=None,
+                      size=3):
     """Run the command over three recordings; the second download fails."""
     from click.testing import CliRunner
 
@@ -539,7 +540,7 @@ def run_wifi_transfer(monkeypatch, tmp_path, second_download_fails=None,
                 second_download_fails(self.cmd)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"mp3")
-            return TransferResult(path, 3, 1.0, True)
+            return TransferResult(path, size, 1.0, True)
 
     monkeypatch.setattr(cli_module, "load_config", lambda: {})
     monkeypatch.setattr(StubCommander, "firmware", firmware)
@@ -877,3 +878,35 @@ def test_wifi_transfer_records_the_size_of_each_download(monkeypatch, tmp_path):
     book = json.loads((copies[0].parent / DOWNLOADS_FILE).read_text())
     # The stub device lists every recording with duration 0 and sends 3 bytes.
     assert book == {p.name: {"size": 3, "duration_s": 0} for p in copies}
+
+
+def test_wifi_transfer_keeps_a_zero_byte_transfer_unverified(monkeypatch, tmp_path):
+    """A transfer the device announced as 0 bytes was checked against nothing,
+    so recording it would let `delete` treat the empty file as a copy (#32)."""
+    import json
+
+    from pocket_libre.commands import DOWNLOADS_FILE, needs_download
+
+    result = run_wifi_transfer(monkeypatch, tmp_path, size=0)
+    assert result.exit_code == 0, result.output
+    copies = list(tmp_path.glob("*/*.mp3"))
+    assert copies
+    book = json.loads((copies[0].parent / DOWNLOADS_FILE).read_text())
+    assert book == {p.name: {"verified": False} for p in copies}
+    assert all(needs_download(p) for p in copies)  # fetched again next run
+
+
+def test_wifi_transfer_of_one_recording_writes_no_manifest(monkeypatch, tmp_path):
+    """A single --output goes wherever the user asked, and `delete` only reads
+    records under <output dir>/<date>/, so recording there is misleading (#32)."""
+    from pocket_libre.commands import DOWNLOADS_FILE
+
+    out = tmp_path / "elsewhere" / "one.mp3"
+    result = run_wifi_transfer(monkeypatch, tmp_path, args=(
+        "--date", "2026-10-03", "--timestamp", "20261003142550",
+        "--output", str(out),
+    ))
+    assert result.exit_code == 0, result.output
+    assert out.exists()
+    assert not (out.parent / DOWNLOADS_FILE).exists()
+    assert list(tmp_path.rglob(DOWNLOADS_FILE)) == []

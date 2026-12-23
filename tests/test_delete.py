@@ -279,10 +279,13 @@ FRAMES = b"\xff\xf3" * 4_918
 @pytest.mark.asyncio
 @pytest.mark.parametrize("attempts, data, verified", [
     ([(9_836, FRAMES)], FRAMES, True),                 # the announced size, exactly
-    ([(9_000, FRAMES)], FRAMES, False),                # more than announced
     ([(9_840, b"\0" * 4 + FRAMES)], FRAMES, True),     # leading bytes: checked before the trim
     ([(0, FRAMES), (9_836, FRAMES)], FRAMES, True),    # size missed once: asked again
     ([(0, FRAMES)] * 3, FRAMES, False),                # missed every time: kept, unverified
+    # More than announced is retried too, not returned unverified at once:
+    # otherwise every later sync and watch poll downloads it again (#32).
+    ([(9_000, FRAMES), (9_836, FRAMES)], FRAMES, True),  # oversized once: asked again
+    ([(9_000, FRAMES)] * 3, FRAMES, False),              # oversized every time: kept
 ])
 async def test_download_is_verified_only_against_the_announced_size(monkeypatch, attempts,
                                                                     data, verified):
@@ -517,3 +520,105 @@ def test_deleting_several_on_one_date_lists_it_once_per_deletion(device, tmp_pat
     assert result.exit_code == 0, result.output
     assert device.deleted == [DONE, second]
     assert device.lists == 3  # one before the first, one after each deletion
+
+
+# ── Follow-ups from the #15 review (issue #32) ──
+
+
+def test_a_recording_that_grew_is_downloaded_again(tmp_path):
+    """A verified copy whose recording now lists a longer duration was taken
+    before the recording finished growing, or its name was reused. Without
+    this, has_complete_copy rightly refuses to delete it and the device's
+    copy is stuck there forever."""
+    path = _write(tmp_path, DONE, 389_408, recorded=389_408)
+    grown = Recording(DONE.date, DONE.timestamp, DONE.duration_s + 60)
+
+    assert not needs_download(path)             # unchanged: still the same recording
+    assert needs_download(path, grown)          # grew since: fetch it again
+    assert not has_complete_copy(path, grown)   # and it must not be deleted
+
+
+def test_a_recording_listed_the_same_is_left_alone(tmp_path):
+    path = _write(tmp_path, DONE, 389_408, recorded=389_408)
+    assert not needs_download(path, DONE)
+
+
+def test_a_copy_without_a_record_is_still_left_alone_when_the_duration_differs(tmp_path):
+    """No record means nothing to compare, and that has always counted as
+    downloaded; a changed duration must not start re-fetching those."""
+    path = _write(tmp_path, OLD, 240_000)
+    assert not needs_download(path, Recording(OLD.date, OLD.timestamp, 999))
+
+
+def test_records_can_be_read_once_for_a_whole_folder(tmp_path):
+    """needs_download and has_complete_copy take a preloaded manifest, so a
+    caller looping over a date reads the file once instead of per recording."""
+    from pocket_libre.commands import load_downloads
+
+    first = _write(tmp_path, DONE, 389_408, recorded=389_408)
+    second = _write(tmp_path, NEW, 1_000, recorded=1_000)
+    entries = load_downloads(tmp_path / DONE.date)
+
+    reads = []
+    original = commands.Path.read_text
+    commands.Path.read_text = lambda self, *a, **k: (reads.append(self.name),
+                                                     original(self, *a, **k))[1]
+    try:
+        assert not needs_download(first, DONE, entries)
+        assert not needs_download(second, NEW, entries)
+        assert has_complete_copy(first, DONE, entries)
+        assert has_complete_copy(second, NEW, entries)
+    finally:
+        commands.Path.read_text = original
+
+    assert reads == [], f"the manifest was re-read: {reads}"
+
+
+def test_a_corrupt_manifest_is_kept_aside_not_overwritten(tmp_path):
+    """Overwriting it would drop every {"verified": false} mark in the folder,
+    so those copies would silently stop being downloaded again."""
+    (tmp_path / DONE.date).mkdir(parents=True)
+    manifest = tmp_path / DONE.date / DOWNLOADS_FILE
+    manifest.write_text('{"20261003081846.mp3": {"verified": false}, truncated')
+
+    record_download(tmp_path / DONE.date / NEW.filename, 1_000, NEW.duration_s)
+
+    kept = tmp_path / DONE.date / f"{DOWNLOADS_FILE}.corrupt"
+    assert kept.exists(), "the unreadable manifest was replaced without a copy"
+    assert "truncated" in kept.read_text()
+    assert json.loads(manifest.read_text()) == {
+        NEW.filename: {"size": 1_000, "duration_s": NEW.duration_s}
+    }
+
+
+def test_a_corrupt_manifest_still_counts_as_no_record(tmp_path):
+    """Readers err towards "not verified", so nothing is deleted on its word."""
+    path = _write(tmp_path, DONE, 389_408, recorded=389_408)
+    (tmp_path / DONE.date / DOWNLOADS_FILE).write_text("{not json")
+    assert not has_complete_copy(path, DONE)
+
+
+def test_forget_download_unverifies_a_record_it_finds(tmp_path):
+    """`download --output` writes bytes nothing checked; the old verified
+    record must not stay attached to them."""
+    from pocket_libre.commands import forget_download
+
+    path = _write(tmp_path, DONE, 389_408, recorded=389_408)
+    path.write_bytes(b"\xff" * 100)  # as `download --output` would
+    forget_download(path)
+
+    assert needs_download(path)
+    assert not has_complete_copy(path, DONE)
+
+
+def test_forget_download_leaves_no_manifest_where_there_was_none(tmp_path):
+    """It must not litter a manifest into an arbitrary --output directory."""
+    from pocket_libre.commands import forget_download
+
+    elsewhere = tmp_path / "Desktop"
+    elsewhere.mkdir()
+    path = elsewhere / "20261003081846.mp3"
+    path.write_bytes(b"\xff" * 100)
+
+    forget_download(path)
+    assert not (elsewhere / DOWNLOADS_FILE).exists()
