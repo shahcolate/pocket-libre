@@ -1246,7 +1246,7 @@ def sync(ctx, address: str | None, output_dir: str | None, since: str | None,
     transcribes with Whisper (locally) and summarizes with Claude Haiku
     (~$0.001 per recording). Skips recordings already on disk.
     """
-    from pocket_libre.commands import download_checked, needs_download, save_recording
+    from pocket_libre.commands import download_checked, save_recording
 
     config = ctx.obj["config"]
     address = _require_address(address, config)
@@ -1276,25 +1276,17 @@ def sync(ctx, address: str | None, output_dir: str | None, since: str | None,
                 return
             all_recs = await cmd.list_all_recordings()
 
+        # Counted before --since filters, so "on the device" means that (#30).
+        listed = len(all_recs)
         if since:
             all_recs = [r for r in all_recs if r.date >= since]
 
-        if not all_recs:
-            console.print("[yellow]No recordings found.[/yellow]")
+        jobs = [(r, out_root / r.date / f"{r.timestamp}.mp3") for r in all_recs]
+        todo, _ = _plan_downloads(jobs, listed, since)
+        if not todo:
             return
-
-        # Filter to new recordings
-        new_recs = []
-        for rec in all_recs:
-            mp3_path = out_root / rec.date / f"{rec.timestamp}.mp3"
-            if needs_download(mp3_path):
-                new_recs.append(rec)
-
-        if not new_recs:
-            console.print(f"[green]All {len(all_recs)} recordings already synced.[/green]")
-            return
-
-        console.print(f"[bold]{len(new_recs)} new recording(s) to sync[/bold] ({len(all_recs)} total on device)\n")
+        new_recs = [rec for rec, _ in todo]
+        console.print()
 
         # Download each
         for i, rec in enumerate(new_recs, 1):
