@@ -36,6 +36,7 @@ from pocket_libre.protocol import (
 )
 from pocket_libre.wifi import (
     AccessPointError,
+    ConnectionDroppedError,
     TransferResult,
     WifiSession,
     WifiTransferError,
@@ -755,6 +756,55 @@ async def test_receive_file_keeps_a_complete_file_reset_before_the_marker(tmp_pa
     reader = ScriptedReader(body, ConnectionResetError(104, "Connection reset by peer"))
     assert await receive_file(reader, len(body), tmp_path / "f.mp3") is False
     assert (tmp_path / "f.mp3").read_bytes() == body
+
+
+def _reset_behind(data: bytes) -> asyncio.StreamReader:
+    """A real StreamReader holding `data` with a reset stored behind it.
+
+    This is the ordering CPython produces when the device sends the last of
+    the file and then resets the connection: feed_data() fills the buffer,
+    the reset records an exception, and read() raises it before handing back
+    the bytes that arrived first (issue #16).
+    """
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.set_exception(ConnectionResetError(104, "Connection reset by peer"))
+    return reader
+
+
+@pytest.mark.asyncio
+async def test_receive_file_keeps_a_file_buffered_behind_a_reset(tmp_path):
+    body = mp3(5000)
+    # No marker: the reset landed right after the last data byte.
+    assert await receive_file(_reset_behind(body), len(body), tmp_path / "f.mp3") is False
+    assert (tmp_path / "f.mp3").read_bytes() == body
+
+
+@pytest.mark.asyncio
+async def test_receive_file_recovers_the_marker_from_behind_a_reset(tmp_path):
+    body = mp3(5000)
+    reader = _reset_behind(body + END_MARKER)
+    assert await receive_file(reader, len(body), tmp_path / "f.mp3") is True
+    assert (tmp_path / "f.mp3").read_bytes() == body
+
+
+@pytest.mark.asyncio
+async def test_receive_file_still_fails_when_the_buffer_is_short(tmp_path):
+    # Draining the buffer must not turn an incomplete transfer into a success.
+    # 100 bytes did arrive, so this is "part way through" and not retryable —
+    # before the buffer was drained it looked like "no data at all".
+    with pytest.raises(WifiTransferError, match="connection lost at 100 of 5,000"):
+        await receive_file(_reset_behind(mp3(100)), 5000, tmp_path / "f.mp3")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_receive_file_still_reports_a_reset_before_any_data_as_retryable(tmp_path):
+    # The firmware 1.7 case: accepted, then reset with nothing sent. Draining
+    # an empty buffer must leave this classified as retryable.
+    with pytest.raises(ConnectionDroppedError, match="connection lost at 0 of 5,000"):
+        await receive_file(_reset_behind(b""), 5000, tmp_path / "f.mp3")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio
