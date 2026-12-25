@@ -334,3 +334,70 @@ def test_download_all_when_since_matches_nothing(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "No recordings from 2099-01-01 on (2 on the device)." in _flat(result)
     assert fetched == []
+
+
+# ── sync plans and reports the same way (#30) ───
+
+
+def _run_sync(tmp_path, monkeypatch, recs, args=()):
+    """sync over `recs` (listed in that order), downloading only."""
+    from pocket_libre import cli
+
+    fetched = []
+
+    class _Lister(_FakeCommander):
+        async def list_all_recordings(self):
+            return list(recs)
+
+    async def download(address, key, rec, progress_callback=None):
+        fetched.append(rec)
+        return FULL, True
+
+    monkeypatch.setattr(cli, "PocketCommander", _Lister)
+    monkeypatch.setattr(commands, "download_checked", download)
+    monkeypatch.setattr(cli, "load_config", lambda: {})
+    result = CliRunner().invoke(cli.cli, [
+        "sync", "--address", "addr", "--key", "k" * 16,
+        "--output-dir", str(tmp_path), "--skip-process", *args,
+    ])
+    return result, fetched
+
+
+def test_sync_on_an_empty_device(tmp_path, monkeypatch):
+    result, fetched = _run_sync(tmp_path, monkeypatch, [])
+    assert result.exit_code == 0, result.output
+    assert "No recordings on the device." in _flat(result)
+    assert fetched == []
+
+
+def test_sync_counts_the_device_not_what_since_left(tmp_path, monkeypatch):
+    """--since used to narrow the list before it was counted, so the count
+    printed as "on device" was the filtered one."""
+    result, fetched = _run_sync(tmp_path, monkeypatch, [EARLY, LATE],
+                                args=("--since", "2099-01-01"))
+    assert result.exit_code == 0, result.output
+    assert "No recordings from 2099-01-01 on (2 on the device)." in _flat(result)
+    assert fetched == []
+
+
+def test_sync_says_once_when_everything_is_downloaded(tmp_path, monkeypatch):
+    for rec in (EARLY, LATE):
+        (tmp_path / rec.date).mkdir()
+        (tmp_path / rec.date / rec.filename).write_bytes(FULL)
+
+    result, fetched = _run_sync(tmp_path, monkeypatch, [LATE, EARLY])
+
+    assert result.exit_code == 0, result.output
+    assert fetched == []
+    assert "2 recording(s) to consider, all already downloaded." in _flat(result)
+
+
+def test_sync_counts_existing_copies_alongside_new_ones(tmp_path, monkeypatch):
+    (tmp_path / EARLY.date).mkdir()
+    (tmp_path / EARLY.date / EARLY.filename).write_bytes(FULL)
+
+    result, fetched = _run_sync(tmp_path, monkeypatch, [EARLY, LATE])
+
+    assert result.exit_code == 0, result.output
+    assert fetched == [LATE]
+    assert "1 recording(s) to download (1 already downloaded)" in _flat(result)

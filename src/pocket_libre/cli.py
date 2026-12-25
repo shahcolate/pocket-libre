@@ -724,7 +724,7 @@ def download(ctx, address: str | None, session_key: str | None,
     config = ctx.obj["config"]
     address = _require_address(address, config)
     session_key = _require_session_key(session_key, config)
-    from pocket_libre.commands import download_with_retry
+    from pocket_libre.commands import download_with_retry, forget_download
 
     async def _run():
         rec = Recording(date=date, timestamp=timestamp, duration_s=0)
@@ -743,8 +743,12 @@ def download(ctx, address: str | None, session_key: str | None,
             return
 
         # Not recorded: delete --downloaded only looks in <output dir>/<date>/.
+        # But --output may point at a path in the library that already has a
+        # verified record; these bytes were never checked against an announced
+        # size, so the old record must not stay attached to them (issue #32).
         out_path = Path(output) if output else Path(f"{timestamp}.mp3")
         out_path.write_bytes(data)
+        forget_download(out_path)
         console.print(f"[bold green]Saved {len(data):,} bytes to {out_path}[/bold green]")
 
     asyncio.run(_run())
@@ -934,12 +938,17 @@ def _plan_downloads(jobs: list[tuple[Recording, Path]], listed: int,
     them. `hint` follows the "all already downloaded" message, e.g. how to
     download again. Returns (todo, existing).
     """
-    from pocket_libre.commands import needs_download
+    from pocket_libre.commands import load_downloads, needs_download
 
     todo, existing = [], []
+    # One manifest read per folder, not per recording (issue #32).
+    manifests: dict[Path, dict] = {}
     for rec, path in jobs:
-        # A copy marked unverified is downloaded again (see save_recording).
-        if not overwrite and not needs_download(path):
+        if path.parent not in manifests:
+            manifests[path.parent] = load_downloads(path.parent)
+        # A copy marked unverified, or recorded against a different duration
+        # than the device lists now, is downloaded again (see save_recording).
+        if not overwrite and not needs_download(path, rec, manifests[path.parent]):
             existing.append(path)
         else:
             todo.append((rec, path))
@@ -1107,7 +1116,7 @@ async def _delete_recordings(address: str, session_key: str,
 def _delete_downloaded(address: str, session_key: str, out_root: Path,
                        since: str | None, assume_yes: bool) -> None:
     """Delete from the device every recording with a verified copy under out_root."""
-    from pocket_libre.commands import has_complete_copy
+    from pocket_libre.commands import has_complete_copy, load_downloads
 
     async def _list() -> list[Recording]:
         async with PocketCommander(address) as cmd:
@@ -1135,7 +1144,14 @@ def _delete_downloaded(address: str, session_key: str, out_root: Path,
             time.sleep(5)
     if since:
         recs = [r for r in recs if r.date >= since]
-    done = [r for r in recs if has_complete_copy(out_root / r.date / r.filename, r)]
+    # One manifest read per date, not per recording (issue #32).
+    manifests: dict[str, dict] = {}
+    done = []
+    for r in recs:
+        if r.date not in manifests:
+            manifests[r.date] = load_downloads(out_root / r.date)
+        if has_complete_copy(out_root / r.date / r.filename, r, manifests[r.date]):
+            done.append(r)
     for r in recs:
         if r not in done:
             console.print(f"  [yellow]Keeping {r} (no copy in {out_root} that its download "
@@ -1246,7 +1262,7 @@ def sync(ctx, address: str | None, output_dir: str | None, since: str | None,
     transcribes with Whisper (locally) and summarizes with Claude Haiku
     (~$0.001 per recording). Skips recordings already on disk.
     """
-    from pocket_libre.commands import download_checked, needs_download, save_recording
+    from pocket_libre.commands import download_checked, save_recording
 
     config = ctx.obj["config"]
     address = _require_address(address, config)
@@ -1276,25 +1292,17 @@ def sync(ctx, address: str | None, output_dir: str | None, since: str | None,
                 return
             all_recs = await cmd.list_all_recordings()
 
+        # Counted before --since filters, so "on the device" means that (#30).
+        listed = len(all_recs)
         if since:
             all_recs = [r for r in all_recs if r.date >= since]
 
-        if not all_recs:
-            console.print("[yellow]No recordings found.[/yellow]")
+        jobs = [(r, out_root / r.date / f"{r.timestamp}.mp3") for r in all_recs]
+        todo, _ = _plan_downloads(jobs, listed, since)
+        if not todo:
             return
-
-        # Filter to new recordings
-        new_recs = []
-        for rec in all_recs:
-            mp3_path = out_root / rec.date / f"{rec.timestamp}.mp3"
-            if needs_download(mp3_path):
-                new_recs.append(rec)
-
-        if not new_recs:
-            console.print(f"[green]All {len(all_recs)} recordings already synced.[/green]")
-            return
-
-        console.print(f"[bold]{len(new_recs)} new recording(s) to sync[/bold] ({len(all_recs)} total on device)\n")
+        new_recs = [rec for rec, _ in todo]
+        console.print()
 
         # Download each
         for i, rec in enumerate(new_recs, 1):
@@ -1637,9 +1645,10 @@ def wifi_discover(host: str | None, start_port: int, end_port: int, force: bool)
               help="Output directory for all recordings (default: the configured one).")
 @click.option("--overwrite", is_flag=True, help="Download files that already exist again.")
 @click.option("--wifi", "wifi_backend", default="auto",
-              type=click.Choice(["auto", "networkmanager", "netsh", "manual"]),
+              type=click.Choice(["auto", "networkmanager", "netsh", "networksetup", "manual"]),
               help="How to join the device's network: NetworkManager (Linux), netsh "
-                   "(Windows), or manual (you join it yourself). Default: by OS.")
+                   "(Windows), networksetup (macOS), or manual (you join it yourself). "
+                   "Default: by OS.")
 @click.option("--iface", default=None, help="WiFi interface to use (default: the first one).")
 @click.option("--force", is_flag=True, help="Run on firmware other than 1.7 or 1.8.")
 @click.option("--delete-after", is_flag=True,
@@ -1665,8 +1674,9 @@ def wifi_transfer(ctx, address: str | None, session_key: str | None, date: str |
     restarted in between (about 15 s each time).
 
     \b
-    Joining needs NetworkManager on Linux or netsh on Windows; on macOS (or
-    with --wifi manual) you join the network yourself when asked.
+    Joining needs NetworkManager on Linux, netsh on Windows, or networksetup
+    on macOS. With --wifi manual you join the network yourself when asked,
+    which works anywhere.
     """
     from bleak.exc import BleakError
 
@@ -1732,7 +1742,12 @@ def wifi_transfer(ctx, address: str | None, session_key: str | None, date: str |
                     f"Battery is at {battery}%. The device needs more than 10% for WiFi transfer."
                 )
 
-            if date is not None:
+            # Only a batch run writes into the library, where `delete` reads
+            # records from. A single --output goes wherever the user asked, so
+            # recording it there would leave a manifest `delete` never sees
+            # (issue #32).
+            batch = date is None
+            if not batch:
                 rec = Recording(date=date, timestamp=timestamp, duration_s=0)
                 path = Path(output) if output else Path(f"{timestamp}.mp3")
                 if path.exists() and not overwrite:
@@ -1773,7 +1788,8 @@ def wifi_transfer(ctx, address: str | None, session_key: str | None, date: str |
                         # Marked until it is recorded, so a crash in between
                         # leaves a copy the next run downloads again.
                         path.parent.mkdir(parents=True, exist_ok=True)
-                        mark_unverified(path)
+                        if batch:
+                            mark_unverified(path)
                         try:
                             result = await session.download(rec, path, progress_callback=progress)
                         except (WifiTransferError, BleakError) as e:
@@ -1794,7 +1810,14 @@ def wifi_transfer(ctx, address: str | None, session_key: str | None, date: str |
                                                   "not attempted.[/yellow]")
                                 break
                             continue
-                        record_download(result.path, result.size, rec.duration_s)
+                        if batch:
+                            if result.size > 0:
+                                record_download(result.path, result.size, rec.duration_s)
+                            else:
+                                # The device announced nothing, so there is
+                                # nothing the copy was checked against: keep it
+                                # marked so it's fetched again (issue #32).
+                                mark_unverified(result.path)
                         rate = result.size / result.seconds / 1024 if result.seconds else 0
                         console.print(
                             f"\n    [green]Saved {result.size:,} bytes to {result.path} "

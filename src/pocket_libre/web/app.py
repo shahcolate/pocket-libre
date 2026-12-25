@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from pocket_libre.commands import (
     PocketCommander,
     Recording,
+    load_downloads,
     needs_download,
     save_recording,
 )
@@ -505,11 +506,16 @@ async def sync_all():
                         yield _sse({"step": "complete", "message": "No recordings on device.", "new_count": 0})
                         return
 
-                    # Determine which are new
+                    # Determine which are new. One manifest read per date, and
+                    # `rec` so a recording that grew since it was downloaded is
+                    # fetched again (issue #32).
+                    manifests: dict[str, dict] = {}
                     new_recs = []
                     for rec in all_recs:
+                        if rec.date not in manifests:
+                            manifests[rec.date] = load_downloads(out_root / rec.date)
                         mp3_path = out_root / rec.date / f"{rec.timestamp}.mp3"
-                        if needs_download(mp3_path):
+                        if needs_download(mp3_path, rec, manifests[rec.date]):
                             new_recs.append(rec)
 
                     if not new_recs:
