@@ -315,27 +315,45 @@ async def _prefer_le_bearer(address: str) -> None:
         return
     _PREFERRED_BEARER_ADDRESSES.add(address)
 
+    await _bluez_command("bluetoothctl", "--timeout", "5", "bearer", address, "le", timeout=6)
+
+
+async def _bluez_command(*args: str, timeout: float) -> bool:
+    """Run an optional BlueZ helper without blocking the event loop."""
     process = None
     try:
         process = await asyncio.create_subprocess_exec(
-            "bluetoothctl",
-            "--timeout",
-            "5",
-            "bearer",
-            address,
-            "le",
+            *args,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await asyncio.wait_for(process.wait(), timeout=6.0)
+        return await asyncio.wait_for(process.wait(), timeout=timeout) == 0
     except (OSError, asyncio.TimeoutError):
-        # Bleak can still connect when bluetoothctl is unavailable or the
-        # running BlueZ version does not support PreferredBearer.
-        pass
+        return False
     finally:
         if process is not None and process.returncode is None:
             process.kill()
             await process.wait()
+
+
+async def _prepare_le_connection(address: str, details: object) -> None:
+    """Use the scanned adapter for BlueZ versions with per-bearer Connect."""
+    if sys.platform != "linux":
+        return
+    # On BlueZ 5.88 bluetoothctl bearer can exit 0 despite UnknownProperty.
+    # Connect the LE bearer directly and let Bleak adopt the connection.
+    # Unlike a preference, a connection must be made again after disconnect.
+    if isinstance(details, dict):
+        path = details.get("path")
+        props = details.get("props") or {}
+        if (isinstance(path, str) and path.startswith("/org/bluez/")
+                and "PreferredBearer" not in props):
+            if await _bluez_command(
+                "busctl", "--system", "--timeout=12", "call", "org.bluez",
+                path, "org.bluez.Bearer.LE1", "Connect", timeout=13,
+            ):
+                return
+    await _prefer_le_bearer(address)
 
 
 class PocketCommander:
@@ -402,7 +420,7 @@ class PocketCommander:
                 f"Device {self.address} not found. "
                 "Make sure it's awake (press the button) and nearby."
             )
-        await _prefer_le_bearer(self.address)
+        await _prepare_le_connection(self.address, device.details)
         self._disconnected = False
         self.client = BleakClient(
             device,

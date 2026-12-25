@@ -419,3 +419,64 @@ def test_recording_handles_zero_duration():
     rec = Recording("2026-09-03", "20260903145856", 0)
     assert rec.estimated_bytes == 0
     assert "0m00s" in str(rec)
+
+
+@pytest.mark.parametrize("result", [0, 1, "missing", "timeout"])
+async def test_bluez_le_connect_on_scanned_adapter(monkeypatch, result):
+    from pocket_libre import commands
+
+    address = "AA:BB:CC:DD:EE:FF"
+    path = "/org/bluez/hci2/dev_AA_BB_CC_DD_EE_FF"
+    calls = []
+
+    class Process:
+        returncode = None
+
+        async def wait(self):
+            if self.returncode is None:
+                if result == "timeout":
+                    raise asyncio.TimeoutError
+                self.returncode = result
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    async def spawn(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "busctl" and result == "missing":
+            raise FileNotFoundError
+        return Process()
+
+    monkeypatch.setattr(commands.sys, "platform", "linux")
+    monkeypatch.setattr(commands, "_PREFERRED_BEARER_ADDRESSES", set())
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    for _ in range(2):
+        await commands._prepare_le_connection(address, {"path": path, "props": {}})
+    direct = [args for args in calls if args[0] == "busctl"]
+    assert len(direct) == 2
+    assert direct[0][-3:] == (path, "org.bluez.Bearer.LE1", "Connect")
+    assert sum(args[0] == "bluetoothctl" for args in calls) == (0 if result == 0 else 1)
+
+
+@pytest.mark.parametrize(("platform", "details", "expected"), [
+    ("darwin", None, []),
+    ("win32", {}, []),
+    ("linux", None, ["bluetoothctl"]),
+    ("linux", {"path": "/org/bluez/hci1/dev_A", "props": {"PreferredBearer": "le"}},
+     ["bluetoothctl"]),
+])
+async def test_bluez_connection_fallback(monkeypatch, platform, details, expected):
+    from pocket_libre import commands
+
+    calls = []
+
+    async def run(command, *args, **kwargs):
+        calls.append(command)
+        return True
+
+    monkeypatch.setattr(commands.sys, "platform", platform)
+    monkeypatch.setattr(commands, "_PREFERRED_BEARER_ADDRESSES", set())
+    monkeypatch.setattr(commands, "_bluez_command", run)
+    await commands._prepare_le_connection("AA:BB:CC:DD:EE:FF", details)
+    assert calls == expected
