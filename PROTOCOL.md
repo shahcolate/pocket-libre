@@ -132,7 +132,7 @@ over BLE in the background.
 Other commands named in the vendor app, not exercised here: `WIFID`, `WIFIE`,
 `WIFIM&<n>` (switch the WiFi module between AP and client mode), `WIFIX`,
 `WIFIJ`/`WIFIL`/`WSCAN`/`WIFIP`/`UPL`/`AUTOUP`/`SYNC`/`SCHED` (home-WiFi
-upload), `OTA`/`WOTA` (firmware updates), `D&` (delete?), `PAU`, `RESU`, `STA`,
+upload), `D&` (delete?), `PAU`, `RESU`, `STA`,
 `SHUT`, `BLE&OFF`, `LNP`, `LNS`, `LOG`. Replies seen only from the
 device: `MCU&OFF` (end of a transfer), `MCU&SHUT`, and the recording events
 below. The vendor app also sends `APP&STO` (see below).
@@ -467,3 +467,24 @@ inferred an HTTP server at `192.168.4.1` from it, which was wrong.
 - DMCA Section 1201 interoperability exemption
 - Right to repair (your hardware, your data)
 - No DRM circumvention (unencrypted MP3)
+
+## Firmware transfers
+
+See the [offline PKT01 rehearsals](tools/firmware/README.md) for exact
+versions, test instructions and limitations. These are observations from
+one unit. Pocket Libre does not install firmware.
+
+* Main 0.7 used the authenticated Bluetooth command channel. The start
+  message was `APP&OTA&` followed by the six-digit decimal package length.
+  After `MCU&OTA`, the complete binary package arrived in ordered writes
+  without response, then a separate `APP&OT&OVER`. The observed sender used
+  200-byte chunks with 40 ms spacing. No per-chunk acknowledgement was
+  observed. The receiver reported `MCU&OT&OVER` before installation.
+* Wi-Fi V3 on main 1.8.5 used a separate TCP connection to the recorder's
+  transfer port and an authenticated Bluetooth `APP&WOTA` / `MCU&WOTA`
+  exchange. The eight-byte header was `03 00 05 00` followed by the
+  four-byte big-endian size. The complete radio package followed separately.
+  TCP does not guarantee that a write will arrive in one read. The offline
+  model starts with the header already in a buffer.
+  Reply `03 00 02 01 00` alone cannot establish even a complete transfer.
+  Query `APP&WF` after the radio starts, since the previous version can be cached.
