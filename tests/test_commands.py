@@ -165,10 +165,13 @@ async def test_list_all_recordings_is_in_date_order(cmd, monkeypatch):
         "2026-10-02": ["MCU&F&2026-10-02&20261002110000&10"],
     }
 
+    _fake_dirs_transport(
+        cmd, monkeypatch, ["MCU&DIRS&2026-10-03", "MCU&DIRS&2026-10-02", "MCU&DIRS_SUM&002"]
+    )
+
     async def send(command, verbose=False):
-        if command == "LIST_DIRS":
-            return ["MCU&DIRS&2026-10-03", "MCU&DIRS&2026-10-02"]
-        return listings[command.split("&", 1)[1]]
+        rows = listings[command.split("&", 1)[1]]
+        return [*rows, f"MCU&LIST&{len(rows):03d}"]
 
     monkeypatch.setattr(cmd, "_send", send)
     monkeypatch.setattr("pocket_libre.commands.asyncio.sleep", _no_sleep)
@@ -192,11 +195,11 @@ def test_recordings_sort_by_their_time_whatever_the_name_form(names, expected):
 
 @pytest.mark.asyncio
 async def test_list_all_recordings_puts_ph_names_in_time_order(cmd, monkeypatch):
+    _fake_dirs_transport(cmd, monkeypatch, ["MCU&DIRS&2026-10-02", "MCU&DIRS_SUM&001"])
+
     async def send(command, verbose=False):
-        if command == "LIST_DIRS":
-            return ["MCU&DIRS&2026-10-02"]
         return ["MCU&F&2026-10-02&20261002213000&10", "MCU&F&2026-10-02&PH261002211958&10",
-                "MCU&F&2026-10-02&20261002090000&10"]
+                "MCU&F&2026-10-02&20261002090000&10", "MCU&LIST&003"]
 
     monkeypatch.setattr(cmd, "_send", send)
     monkeypatch.setattr("pocket_libre.commands.asyncio.sleep", _no_sleep)
@@ -250,12 +253,61 @@ async def test_list_files_tolerates_non_numeric_duration(cmd, monkeypatch):
     assert recs[0].duration_s == 0
 
 
+def _fake_dirs_transport(cmd, monkeypatch, responses):
+    async def fake_send_nowait(command):
+        since = cmd.mark()
+        for idx, line in enumerate(responses):
+            cmd.messages.append((float(idx), line))
+        cmd._responses = list(responses)
+        return since
+
+    monkeypatch.setattr(cmd, "send_nowait", fake_send_nowait)
+
+
 @pytest.mark.asyncio
 async def test_list_dirs_drops_traversal_names(cmd, monkeypatch):
-    monkeypatch.setattr(
-        cmd, "_send", _FakeSend(["MCU&DIRS&2026-03-28", "MCU&DIRS&../.."]),
+    _fake_dirs_transport(
+        cmd, monkeypatch, ["MCU&DIRS&2026-03-28", "MCU&DIRS&../..", "MCU&DIRS_SUM&001"]
     )
     assert await cmd.list_dirs() == ["2026-03-28"]
+
+
+@pytest.mark.asyncio
+async def test_list_dirs_deduplicates_preserving_order(cmd, monkeypatch):
+    """Firmware 1.8.9 emits each MCU&DIRS entry twice before MCU&DIRS_SUM."""
+    _fake_dirs_transport(
+        cmd,
+        monkeypatch,
+        [
+            "MCU&DIRS&2026-10-08",
+            "MCU&DIRS&2026-10-09",
+            "MCU&DIRS&2026-10-08",
+            "MCU&DIRS&2026-10-09",
+            "MCU&DIRS_SUM&002",
+        ],
+    )
+    assert await cmd.list_dirs() == ["2026-10-08", "2026-10-09"]
+
+
+@pytest.mark.asyncio
+async def test_list_files_and_complete_deduplicate_firmware_189_entries(cmd, monkeypatch):
+    """Firmware 1.8.9 emits each MCU&F entry twice."""
+    monkeypatch.setattr(
+        cmd, "_send",
+        _FakeSend([
+            "MCU&F&2026-10-08&20261008060218&192",
+            "MCU&F&2026-10-08&20261008060218&192",
+            "MCU&F&2026-10-08&20261008135250&21",
+            "MCU&F&2026-10-08&20261008135250&21",
+            "MCU&LIST&002",
+        ]),
+    )
+    recs = await cmd.list_files("2026-10-08")
+    assert [r.timestamp for r in recs] == ["20261008060218", "20261008135250"]
+
+    complete_recs = await cmd.list_files_complete("2026-10-08")
+    assert complete_recs is not None
+    assert [r.timestamp for r in complete_recs] == ["20261008060218", "20261008135250"]
 
 
 @pytest.mark.asyncio

@@ -217,6 +217,13 @@ firmware 1.8 (2026-10-06). The answer can take longer than a fixed wait, so
 a listing without this line, or with fewer entries than it counts, is
 incomplete rather than empty.
 
+On **firmware 1.8.9**, the device was observed (on Linux/BlueZ) emitting each
+`MCU&DIRS&<date>` line twice while `MCU&DIRS_SUM&<count>` still reports the
+unique directory count. Each `MCU&F&...` entry was also observed twice during
+`APP&LIST&<date>`. `PocketCommander` deduplicates both while preserving order
+and waits for `MCU&DIRS_SUM` so that long directory listings do not cut off
+mid-stream.
+
 **Recording names.** The timestamp is usually `YYYYMMDDHHmmss`, the time the
 recording started. A second form, `PH` + `YYMMDDHHmmss`, also occurs:
 `PH261002211958` (2026-10-02 21:19:58) was seen next to ordinary names on
