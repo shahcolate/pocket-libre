@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Sync Progress kept a spinner after the operation finished.** Terminal
+  progress steps now mark earlier active steps done and remove their spinners
+  ([#55](https://github.com/shahcolate/pocket-libre/issues/55), fixed in
+  [#56](https://github.com/shahcolate/pocket-libre/pull/56)).
 - **`delete --downloaded` kept recordings downloaded with the web UI.** The
   web UI's download, process and sync saved the file without the record of a
   checked download that `delete` relies on. They now save it the way the

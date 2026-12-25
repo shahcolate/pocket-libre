@@ -1,5 +1,7 @@
 """Web API path safety and secret masking."""
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -57,6 +59,13 @@ def test_lists_local_recordings(client):
     r = client.get("/api/local/recordings")
     assert r.status_code == 200
     assert [x["timestamp"] for x in r.json()] == ["20260328001919"]
+
+
+def test_progress_done_state_clears_active_spinners():
+    static_html = Path(webapp.__file__).parent / "static" / "index.html"
+    html = static_html.read_text(encoding="utf-8")
+    assert "state === 'active' || state === 'done'" in html
+    assert "l.querySelector('.spinner')?.remove()" in html
 
 
 # ── Path traversal ──────────────────────────────
