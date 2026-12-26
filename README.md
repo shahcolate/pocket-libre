@@ -143,16 +143,32 @@ pairs with instead. The 16-character session key authenticates the BLE
 connection. The vendor app sends it as the first key after pairing, so you
 need to capture it once from an HCI trace.
 
+**Any computer with a browser (easiest).** Sign in to the vendor's web app,
+open the browser's developer tools, select the **Network** tab and reload the
+page. Open the request named `profile` and look at its JSON response: the
+top-level `id` is the 28-character account ID, and its **first 16 characters
+are the session key**. This needs no phone tools, Mac or packet capture
+([#62](https://github.com/shahcolate/pocket-libre/issues/62)). Don't share that
+response or a screenshot of it: it also holds your email address and a push
+notification token, and the ID itself starts with your device's WiFi password.
+
 **macOS/iOS.** Use [PacketLogger](https://developer.apple.com/bluetooth/), which
 ships with Additional Tools for Xcode. Start a capture, open the vendor app, let
 it connect, then search the trace for `APP&SK&`.
 
-**Android (easiest).** The vendor app writes an analytics event containing
+**Android (logcat).** The vendor app writes an analytics event containing
 `distinct_id`, a 28-character account ID whose **first 16 characters are the
 session key**. No packet capture needed:
 
 ```bash
 adb logcat | grep -i distinct_id
+```
+
+Version 1.0.2 of the Android app may not log `distinct_id`; the same ID then
+appears in a OneSignal line containing `login(externalId: ...)`:
+
+```bash
+adb logcat | grep -iE 'distinct_id|externalId'
 ```
 
 **Android (packet capture).** Enable *Bluetooth HCI snoop log* in Developer
