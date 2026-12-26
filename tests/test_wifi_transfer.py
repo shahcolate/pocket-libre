@@ -130,7 +130,8 @@ class FakeDevice:
                 return
             self.reply("MCU&U&WIFIMCU&U&" + str(len(self.staged)))  # two in one notification
             self.writer.write(self.staged + (END_MARKER if self.send_marker else b""))
-            await self.writer.drain()
+            # The client starts reading only after this simulated BLE write returns.
+            # Leave the data queued so a small TCP send buffer cannot deadlock it.
             self.reply("MCU&OFF")
         elif command.startswith("U&"):
             _, _, ts = command.split("&")
@@ -879,6 +880,99 @@ def test_wifi_transfer_records_the_size_of_each_download(monkeypatch, tmp_path):
     book = json.loads((copies[0].parent / DOWNLOADS_FILE).read_text())
     # The stub device lists every recording with duration 0 and sends 3 bytes.
     assert book == {p.name: {"size": 3, "duration_s": 0} for p in copies}
+
+
+def audio_frames(audio):
+    frames = bytearray()
+    for seq, start in enumerate(range(0, len(audio), 503), 1):
+        block = audio[start:start + 503]
+        frames.extend(struct.pack(">HH", len(block) + 2, seq))
+        frames.extend(block)
+        frames.extend(sum(block).to_bytes(3, "big"))
+    return bytes(frames)
+
+
+@pytest.mark.parametrize("version", ["V3", "V11", "V9"])
+async def test_prefixed_status_session(tmp_path, version):
+    class PrefixedDevice(FakeDevice):
+        async def handle(self, command):
+            if command == "WIFIS":
+                self.reply(f"MCU&WIFIS&0&{self.status}")
+            elif command == "WF":
+                self.reply(f"MCU&WF&{version}")
+            elif command == "U&WIFI" and version in ("V3", "V11"):
+                self.staged = audio_frames(self.staged)
+                await super().handle(command)
+            else:
+                await super().handle(command)
+
+    ts = "20261003142550"
+    device = PrefixedDevice(free_port(), files={ts: mp3(22070)}, send_marker=version == "V9")
+    target = tmp_path / "test.mp3"
+    messages = []
+    async with session_for(device, FakeHostWifi(device), ready_timeout=2, log=messages.append) as session:
+        result = await session.download(Recording("2026-10-03", ts, 0), target)
+    assert result.marker_ok is (None if version in ("V3", "V11") else True)
+    assert target.read_bytes() == device.files[ts]
+    assert any("Unverified WiFi firmware" in msg and version in msg for msg in messages) == (version == "V9")
+
+
+@pytest.mark.parametrize("fault", ["checksum", "order", "length", "short", "overrun"])
+async def test_invalid_frame_preserves_previous_download(tmp_path, fault):
+    audio = mp3(600)
+    data = bytearray(audio_frames(audio))
+    if fault == "short":
+        data.pop()
+    elif fault == "overrun":
+        audio = audio[:-1]
+    else:
+        data[{"checksum": -1, "order": 513, "length": 0}[fault]] ^= 1
+    target = tmp_path / "test.mp3"
+    target.write_bytes(b"existing")
+    with pytest.raises(WifiTransferError):
+        await receive_file(_reader(bytes(data)), len(audio), target, framed_audio=True)
+    assert target.read_bytes() == b"existing"
+    assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.parametrize("truncate", [False, True])
+async def test_framed_reset_cannot_save_unverified_buffer(tmp_path, truncate):
+    # Unlike raw audio, any pending framed bytes include metadata and must
+    # not replace a verified copy, even if their count reaches the audio size.
+    audio = mp3(600)
+    framed = audio_frames(audio)
+    if truncate:
+        framed = framed[:-1]
+    target = tmp_path / "f.mp3"
+    target.write_bytes(b"existing")
+    with pytest.raises(ConnectionDroppedError, match="connection lost at 0 of 600"):
+        await receive_file(_reset_behind(framed), len(audio), target, framed_audio=True)
+    assert target.read_bytes() == b"existing"
+    assert not list(tmp_path.glob("*.part"))
+
+
+async def test_framed_reset_after_verified_frame_keeps_existing_file(tmp_path):
+    audio = mp3(600)
+    data = audio_frames(audio)
+
+    class ResetAfterFirstFrame(asyncio.StreamReader):
+        async def readexactly(self, n):
+            result = await super().readexactly(n)
+            # A full first frame has passed the reader; the reset arrives
+            # before the next frame is read, leaving raw bytes buffered.
+            if n == 503 + 3:
+                self.set_exception(ConnectionResetError(104, "Connection reset by peer"))
+            return result
+
+    reader = ResetAfterFirstFrame()
+    reader.feed_data(data)
+    target = tmp_path / "f.mp3"
+    target.write_bytes(b"existing")
+    with pytest.raises(WifiTransferError, match="connection lost at 503 of 600") as caught:
+        await receive_file(reader, len(audio), target, framed_audio=True)
+    assert not isinstance(caught.value, ConnectionDroppedError)
+    assert target.read_bytes() == b"existing"
+    assert not list(tmp_path.glob("*.part"))
 
 
 def test_wifi_transfer_keeps_a_zero_byte_transfer_unverified(monkeypatch, tmp_path):
