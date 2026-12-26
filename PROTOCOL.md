@@ -406,9 +406,14 @@ plus audio), a two-byte sequence starting at 1, up to 503 audio bytes and
 a three-byte sum of the audio bytes. All integers are big-endian. Stop
 after verifying the advertised audio size. Two recordings matched USB
 copies exactly (22,070 bytes in 44 frames and 30,280 in 61). Sequence
-rollover and large transfers have not been checked on hardware. The
-22,070-byte recording also matched after upgrading the radio to V11.
+rollover at 65,536 frames (about 33 MB of audio with full-size frames)
+and large transfers have not been checked on hardware. The 22,070-byte
+recording also matched after upgrading the radio to V11.
 Query the version after joining since the previous version may be cached.
+Other radio versions retain the raw transfer path, with a diagnostic
+when a prefixed joined status was seen; their framing is not established.
+A reset during a framed transfer fails the transfer rather than draining
+the unchecked socket buffer into the audio file.
 
 **WiFi AP Details (firmware 1.8; 1.7 uses the same address and port):**
 

@@ -347,6 +347,30 @@ async def _read_audio_frame(reader: asyncio.StreamReader, sequence: int, remaini
     return audio
 
 
+def _take_buffered(reader: asyncio.StreamReader) -> bytes:
+    """Take whatever `reader` has already buffered, ignoring its error state.
+
+    `StreamReader.read()` raises a stored connection error *before* handing
+    back bytes that arrived ahead of it — CPython's `read()` opens with
+    ``if self._exception is not None: raise self._exception``. So a device
+    that sends the last of the file and then resets would lose those bytes
+    and a complete transfer would be thrown away (issue #16).
+
+    Reaching into the buffer is the only way to get them back. It is guarded
+    so that a reader without `_buffer` simply yields nothing and the caller
+    reports the reset as before.
+    """
+    buffer = getattr(reader, "_buffer", None)
+    if not buffer:
+        return b""
+    try:
+        chunk = bytes(buffer)
+        del buffer[:]
+    except (AttributeError, TypeError):  # not the bytearray we expected
+        return b""
+    return chunk
+
+
 async def receive_file(
     reader: asyncio.StreamReader,
     size: int,
@@ -375,6 +399,7 @@ async def receive_file(
         with partial.open("wb") as fh:
             timeout = first_byte_timeout
             sequence = 1
+            lost: OSError | None = None
             while received < size:
                 try:
                     if framed_audio:
@@ -392,11 +417,18 @@ async def receive_file(
                         f"{what} after {timeout:g}s (expected {size:,} bytes)"
                     ) from None
                 except OSError as e:  # e.g. reset by the device
-                    raise _transfer_failed(
-                        received, f"connection lost at {received:,} of {size:,} bytes: {e}"
-                    ) from e
+                    # Raw audio can be recovered from the buffer after a
+                    # reset (#16). Framed bytes include metadata and may not
+                    # have been verified, so discard rather than drain them.
+                    chunk = b"" if framed_audio else _take_buffered(reader)
+                    lost = e
                 if not chunk:
                     # Depending on the platform, a reset can also read as a close.
+                    if lost is not None:
+                        raise _transfer_failed(
+                            received,
+                            f"connection lost at {received:,} of {size:,} bytes: {lost}",
+                        ) from lost
                     raise _transfer_failed(
                         received, f"device closed the connection at {received:,} of {size:,} bytes"
                     )
@@ -409,11 +441,21 @@ async def receive_file(
                 received += len(body)
                 if progress_callback:
                     progress_callback(received, size)
+                if lost is not None and received < size:
+                    # The buffer was all that was left, and it wasn't enough.
+                    raise _transfer_failed(
+                        received,
+                        f"connection lost at {received:,} of {size:,} bytes: {lost}",
+                    ) from lost
         while not framed_audio and len(tail) < len(END_MARKER):
             try:
                 chunk = await asyncio.wait_for(reader.read(len(END_MARKER) - len(tail)), marker_timeout)
-            except (asyncio.TimeoutError, OSError):
-                # The file is complete; a reset here only costs the marker.
+            except asyncio.TimeoutError:
+                break
+            except OSError:
+                # The file is complete; a reset here only costs the marker,
+                # and only if the marker wasn't buffered ahead of it.
+                tail += _take_buffered(reader)
                 break
             if not chunk:
                 break
@@ -540,6 +582,9 @@ class WifiSession:
             if not version:
                 raise WifiTransferError("Could not identify the WiFi firmware.")
             self.framed_audio = version.strip().upper() in ("V3", "V11")
+            if not self.framed_audio:
+                self.log(f"Unverified WiFi firmware {version.strip()!r} for the prefixed "
+                         "status; using the raw transfer path. Verify the download.")
         self.connections = 0
         self.ap_starts += 1
         self.log(f"On {self.ssid}; the device reports the client.")
