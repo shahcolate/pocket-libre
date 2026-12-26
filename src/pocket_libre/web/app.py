@@ -12,6 +12,7 @@ from fastapi.responses import (
     PlainTextResponse,
     StreamingResponse,
 )
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pocket_libre.commands import (
@@ -31,7 +32,8 @@ from pocket_libre.config import (
     save_config,
 )
 from pocket_libre.llm import resolve_llm
-from pocket_libre.protocol import MP3_SYNC_WORD
+from pocket_libre.protocol import BYTES_PER_SECOND, MP3_SYNC_WORD
+from pocket_libre.search import recording_time
 
 app = FastAPI(title="Pocket Libre")
 
@@ -108,6 +110,19 @@ def _recording_path(out_root: Path, date: str, timestamp: str, suffix: str) -> P
 # ── Static Files ────────────────────────────────
 
 
+class _RevalidatedStatic(StaticFiles):
+    """Assets the browser checks (by ETag) on every load, so an upgrade never
+    pairs the new page with a cached script from the old one."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", _RevalidatedStatic(directory=STATIC_DIR), name="static")
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index():
     return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
@@ -122,6 +137,7 @@ class ConfigUpdate(BaseModel):
     llm: dict | None = None
     output: dict | None = None
     defaults: dict | None = None
+    analysis: dict | None = None
 
 
 @app.get("/api/config")
@@ -148,7 +164,7 @@ async def get_config():
 @app.put("/api/config")
 async def update_config(update: ConfigUpdate):
     config = load_config()
-    for section in ("device", "api", "llm", "output", "defaults"):
+    for section in ("device", "api", "llm", "output", "defaults", "analysis"):
         new_vals = getattr(update, section)
         if new_vals:
             if section not in config:
@@ -256,6 +272,7 @@ async def device_recordings():
                     {
                         "date": r.date,
                         "timestamp": r.timestamp,
+                        "recorded_at": at.isoformat() if (at := recording_time(r.timestamp)) else None,
                         "duration_s": r.duration_s,
                         "estimated_bytes": r.estimated_bytes,
                         "duration_estimate": f"{max(r.duration_s, 0) // 60}m{max(r.duration_s, 0) % 60:02d}s",
@@ -657,6 +674,46 @@ async def sync_all():
 # ── Local Library ───────────────────────────────
 
 
+def _read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _title(date_dir: Path, stem: str) -> str | None:
+    """What a recording is about: the mind map's topic, else its first topic.
+    None if it hasn't been analyzed; the page then names it by its time."""
+    topic = _read_json(date_dir / f"{stem}_mind_map.json").get("topic")
+    if not topic:
+        topics = _read_json(date_dir / f"{stem}_entities.json").get("topics")
+        topic = topics[0] if isinstance(topics, list) and topics else None
+    return topic.strip()[:120] or None if isinstance(topic, str) else None
+
+
+def _preview(path: Path) -> str | None:
+    """The first sentence or two of a saved summary, without Markdown."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    for line in text.split("\n## Full Transcript", 1)[0].splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and line.strip("-*_ "):
+            text = re.sub(r"^[-*]\s+", "", line).replace("**", "")
+            return text if len(text) <= 240 else text[:240].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+    return None
+
+
+def _duration(entry, size_bytes: int) -> tuple[int, bool]:
+    """Seconds, and whether that is only an estimate from the file's size."""
+    listed = entry.get("duration_s") if isinstance(entry, dict) else None
+    if isinstance(listed, int) and listed > 0:
+        return listed, False
+    return size_bytes // BYTES_PER_SECOND, True
+
+
 @app.get("/api/local/recordings")
 async def local_recordings():
     config = load_config()
@@ -669,16 +726,25 @@ async def local_recordings():
     for date_dir in sorted(out_root.iterdir(), reverse=True):
         if not date_dir.is_dir():
             continue
+        manifest = load_downloads(date_dir)
         for mp3 in sorted(date_dir.glob("*.mp3"), reverse=True):
             stem = mp3.stem
             has_transcript = (date_dir / f"{stem}_transcript.txt").exists()
             has_summary = (date_dir / f"{stem}_summary.md").exists()
             has_entities = (date_dir / f"{stem}_entities.json").exists()
             has_mind_map = (date_dir / f"{stem}_mind_map.json").exists()
+            size_bytes = mp3.stat().st_size
+            duration_s, estimated = _duration(manifest.get(mp3.name), size_bytes)
+            recorded_at = recording_time(stem)
             recordings.append({
                 "date": date_dir.name,
                 "timestamp": stem,
-                "size_bytes": mp3.stat().st_size,
+                "size_bytes": size_bytes,
+                "duration_s": duration_s,
+                "duration_estimated": estimated,
+                "recorded_at": recorded_at.isoformat() if recorded_at else None,
+                "title": _title(date_dir, stem),
+                "preview": _preview(date_dir / f"{stem}_summary.md") if has_summary else None,
                 "has_transcript": has_transcript,
                 "has_summary": has_summary,
                 "has_entities": has_entities,

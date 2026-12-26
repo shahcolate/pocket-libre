@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The web interface is redesigned.** Recordings are named by what they are
+  about and shown in local time. The player draws a waveform colored by speaker,
+  transcript lines play when clicked, and mind maps are drawn as a tree. The
+  home page lists follow-ups from recent recordings, and progress stays in view
+  on every page. It works on narrow screens and from the keyboard, and loads
+  nothing from another host.
+- Settings has switches for entities, mind maps and key quotes
+  (`analysis.enabled`), and keeps a Whisper model set by hand in the config file.
+- `/api/local/recordings` also returns `title`, `preview`, `recorded_at` and
+  `duration_s`.
+- The README is reorganized. WiFi transfer and troubleshooting moved to `docs/`.
+
+### Added
+
+- `scripts/demo.py` runs the web interface with sample recordings and a pretend
+  device.
+
 ### Fixed
 
 - **The Library recording detail stayed open while using its chat input.**

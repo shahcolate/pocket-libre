@@ -1,87 +1,76 @@
-# Pocket Libre
+<p align="center">
+  <img src="docs/banner.webp" alt="pocket-libre: your Pocket recordings on your own computer" width="100%">
+</p>
 
-**Liberate your Pocket AI recorder from the cloud.**
+<p align="center">
+  <a href="https://github.com/shahcolate/pocket-libre/actions/workflows/ci.yml"><img src="https://github.com/shahcolate/pocket-libre/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3D5A8C" alt="Python 3.10+"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-3D5A8C" alt="macOS, Linux and Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3D5A8C" alt="MIT license"></a>
+</p>
 
-[![CI](https://github.com/shahcolate/pocket-libre/actions/workflows/ci.yml/badge.svg)](https://github.com/shahcolate/pocket-libre/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-
-Pocket Libre replaces the vendor app for your [Pocket](https://heypocket.com) AI
-voice recorder. It pulls recordings off the device over Bluetooth, transcribes
-them locally with Whisper, works out who was speaking, and summarizes with your
-own API key, or with a model running on your own machine.
-
-Your conversations never touch anyone else's servers.
-
-```bash
-pip install -e . && pocket-libre setup && pocket-libre web
-```
-
-<!-- Screenshot: the web UI dashboard showing device battery, storage, and the
-     recording library. Add as docs/screenshot-dashboard.png and link here. -->
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="#where-your-data-goes">Privacy</a> ·
+  <a href="#firmware-compatibility">Firmware</a> ·
+  <a href="#all-commands">Commands</a> ·
+  <a href="PROTOCOL.md">Protocol</a>
+</p>
 
 ---
 
-## Why
+pocket-libre replaces the vendor app for the [Pocket](https://heypocket.com) AI voice recorder. It copies recordings off the device over Bluetooth or WiFi, transcribes them on your computer with Whisper, works out who was speaking, and writes summaries with your own API key or a model running on your own machine. There is no account and no subscription.
 
-The Pocket is good hardware wrapped in a subscription. The vendor app uploads
-your audio, transcribes it on their servers, and charges $79–179 a year for the
-privilege.
+<p align="center">
+  <img src="docs/app.webp" alt="The library: a recording's waveform colored by speaker, above its transcript" width="100%">
+</p>
 
-The device itself does none of that. It stores MP3 files and hands them over
-when asked. So this asks it directly.
+<p align="center"><sub>Sample recordings, from <code>python scripts/demo.py</code>. You can run that without a Pocket.</sub></p>
 
-| | Pocket Pro | Pocket Libre |
-|--|-----------|--------------|
-| Transcription | Their servers | Local Whisper, your CPU |
-| Summarization | Cloud, mandatory | Claude Haiku, ~$0.02/recording |
-| Where your audio lives | Their infrastructure | Your disk |
-| Annual cost | $79–179 | ~$5 in API credits |
-| Works offline | No | Yes (except summaries) |
+## Why this exists
 
-Transcription and speaker identification run entirely on your machine.
-Summarization is the only step that touches the network, and you can skip it.
-You still get timestamped, speaker-labeled transcripts.
+The vendor app uploads your audio, transcribes it on their servers and charges $79 to $179 a year. The device itself does none of that. It stores ordinary MP3 files and hands them over when asked, so pocket-libre asks it directly.
 
-## Requirements
+| | Pocket Pro | pocket-libre |
+| --- | --- | --- |
+| Transcription | Their servers | Whisper, on your computer |
+| Summaries | Their cloud | Your Anthropic key, or a local model |
+| Where recordings live | Their infrastructure | A folder on your disk |
+| Cost | $79 to $179 a year | Free. About $0.02 a recording with Claude Haiku, nothing with a local model |
+| Works offline | No | Yes, with a local model or without summaries |
 
-- Python 3.10 or newer
-- A Pocket recorder (`PKT01`; see [firmware compatibility](#firmware-compatibility))
-- Bluetooth LE support
-- The device's 16-character session key (see [below](#getting-your-session-key))
+## What you get
 
-## Firmware compatibility
+| | |
+| --- | --- |
+| **One-click sync** | Finds what's new on the device, downloads it, transcribes it and summarizes it. `watch` does it by itself whenever the Pocket is in range. |
+| **Transcripts you can play** | The waveform is colored by speaker. Click any line to hear it. |
+| **Search across everything** | Find what was said in any recording and jump to that second. |
+| **Summaries and tasks** | Action items, decisions, people, dates and key quotes. |
+| **Mind maps** | The shape of a conversation on one screen. |
+| **Ask a recording** | Questions answered from the transcript, with timestamps you can click. |
+| **Local models** | Ollama, LM Studio, llama.cpp, vLLM, or anything with an OpenAI-compatible API. |
+| **Fast WiFi transfer** | About 1 MB/s on firmware 1.7 and 1.8. An hour of audio takes 15 to 20 seconds. |
+| **Pairing without the vendor app** | Reset the Pocket and give it a key only you hold. |
+| **Plain files** | MP3, text, Markdown and JSON in dated folders. Stop using pocket-libre and you keep all of it. |
 
-Firmware matters more than you would expect — the device's WiFi behaviour
-differs enough between versions that a sequence confirmed on one can strand
-another. Check yours with `pocket-libre status`.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/home.webp" alt="Home: device status, the latest recording and follow-ups"></td>
+    <td width="50%"><img src="docs/mind-map.webp" alt="A mind map of a conversation"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Device status, the latest recording and what to follow up</sub></td>
+    <td align="center"><sub>Mind map</sub></td>
+  </tr>
+</table>
 
-| | 1.3.3 | 1.7 | 1.8 |
-|---|---|---|---|
-| Scan, connect, authenticate | Works | Works | Works |
-| Status, storage, file listing | Works | Works | Works |
-| BLE download (`download`, `sync`, `watch`) | Works | Works | Works |
-| Transcribe, diarize, summarize, web UI | Works | Works | Works |
-| WiFi AP handshake | Works | Works | Works |
-| WiFi file transfer (`wifi-transfer`) | Untested | **Works** (WiFi firmware V9) | **Works** (WiFi firmware V9) |
+## Quick start
 
-The 1.7 results come from a field report
-([#9](https://github.com/shahcolate/pocket-libre/pull/9)) on WiFi firmware V9.
+You need Python 3.10 or newer, Bluetooth, ffmpeg and a Pocket (`PKT01`).
 
-**Everything works on firmware 1.7 and 1.8.** The BLE path is slower (tens of KB/s on
-1.8, as little as 3–4 KB/s on 1.3.3) but it is what `download`, `sync` and
-`watch` use. `wifi-transfer` pulls recordings over the device's WiFi access
-point at about 1 MB/s; see [WiFi transfer](#wifi-transfer).
-
-WiFi transfer works on firmware 1.7 and 1.8, and `wifi-transfer` refuses
-other firmware unless you pass `--force`; it then restarts the access point
-for every file, which works on both known versions. On 1.3.3 the BLE side
-looks the same, but nobody has tried it.
-
-Other firmware versions are untested. If you have one, `pocket-libre status`
-and `pocket-libre explore` output would be genuinely useful in an issue.
-
-## Install
+**1. Install.** Whisper brings PyTorch with it, so the download is about 2 GB.
 
 ```bash
 git clone https://github.com/shahcolate/pocket-libre.git
@@ -89,33 +78,65 @@ cd pocket-libre
 pip install -e .
 ```
 
-Speaker identification is optional and pulls in PyTorch:
-
-```bash
-pip install -e ".[diarize]"
-```
-
-The extra pins a tested combination — pyannote.audio 3.x, torch and torchaudio
-below 2.6, `huggingface_hub` below 1.0. Newer versions install fine and then
-fail at runtime (pyannote 4.x renamed the token argument, torch 2.6 refuses the
-3.1 checkpoints, torchaudio 2.9 dropped `AudioMetaData`), so don't lift the
-bounds without testing diarization end to end. On Windows, pyannote 4.x also
-needs FFmpeg's full-shared DLLs on `PATH` for torchcodec; the pinned 3.x stack
-does not. Diarization falls back to Claude and then to a heuristic if the model
-won't load, so a mismatch costs you speaker labels, not the transcript.
-See [#57](https://github.com/shahcolate/pocket-libre/issues/57).
-
-## Setup
+**2. Connect your Pocket.** The wizard finds the device, asks for your [session key](#getting-your-session-key) and API keys, and saves them to `~/.pocket-libre/config.toml`, readable only by you.
 
 ```bash
 pocket-libre setup
 ```
 
-The wizard scans for your device, asks for your session key and API keys, and
-writes everything to `~/.pocket-libre/config.toml` with mode `600`. After that
-you never pass `--address` or keys on the command line again.
+No key yet? [Pair a reset Pocket](#pairing-without-the-vendor-app) and skip the vendor app altogether.
+
+**3. Open it.**
+
+```bash
+pocket-libre web
+```
+
+That opens `http://127.0.0.1:8265`. Press **Sync new recordings**.
+
+> [!WARNING]
+> The web interface has no login. It listens only on your own computer by default, and it should stay that way. `--host 0.0.0.0` gives everyone on the network your transcripts and your device.
+
+### Prefer the terminal?
+
+```bash
+pocket-libre status                 # battery, firmware, storage
+pocket-libre sync                   # download, transcribe and summarize what's new
+pocket-libre watch                  # the same, whenever the device appears
+pocket-libre search budget review   # find what was said
+pocket-libre process --input x.mp3  # use an audio file you already have
+pocket-libre doctor                 # check the setup and say what to fix
+```
+
+## Where your data goes
+
+```mermaid
+flowchart LR
+    pocket(("Pocket")) -- "Bluetooth or WiFi" --> mp3
+    subgraph yours["Your computer"]
+        mp3["MP3 files"] --> whisper["Whisper"] --> text["Transcript"]
+        text --> local["Local model"]
+        text --> library["Library<br>and search"]
+        local --> library
+    end
+    text -. "only if you add a key" .-> claude["Anthropic API"]
+    claude -.-> library
+```
+
+- **Audio stays on your computer.** So do transcription and pyannote speaker identification.
+- **Transcripts leave only if you choose Claude** for summaries, analyses, chat or speaker labels. With a [local model](#local-models), or with no model, they don't.
+- **No telemetry.** The web page loads nothing from other hosts, and its content security policy tells the browser to refuse if it ever tried.
+- **First use needs the internet once** to download the Whisper model and, if you turn it on, the pyannote one.
+
+[SECURITY.md](SECURITY.md) covers the threat model, including what pocket-libre does not protect against.
+
+## Connecting your Pocket
 
 ### Pairing without the vendor app
+
+<details>
+<summary><b>Give a reset Pocket its own key</b></summary>
+<br>
 
 A device takes the first session key it is sent after a hardware reset and
 refuses every other one from then on. `pocket-libre pair` uses that to pair a
@@ -136,7 +157,13 @@ config. A config it replaces is kept next to it as
 `config.toml.<date-time>.bak`. The vendor app can't connect to a device paired this way until it is
 reset and paired in the app again (which in turn locks out this key).
 
+</details>
+
 ### Getting your session key
+
+<details>
+<summary><b>Keep using the vendor app too, with the key it already has</b></summary>
+<br>
 
 To keep using the vendor app alongside pocket-libre, use the key the app
 pairs with instead. The 16-character session key authenticates the BLE
@@ -174,7 +201,7 @@ adb logcat | grep -iE 'distinct_id|externalId'
 **Android (packet capture).** Enable *Bluetooth HCI snoop log* in Developer
 Options, connect with the vendor app, then pull `btsnoop_hci.log` and open it
 in Wireshark. Note that the snoop log inside an ordinary bug report is **not**
-sufficient — it truncates every ACL packet to 15 bytes, leaving 3 bytes of ATT
+sufficient, it truncates every ACL packet to 15 bytes, leaving 3 bytes of ATT
 payload, so `APP&`/`MCU&` frames are unreadable. Set *Bluetooth HCI snoop log*
 to **Full**, restart the Bluetooth stack, and take the capture from there.
 
@@ -188,70 +215,129 @@ connection, and the key is something the app *writes*.
 
 Full protocol details are in [PROTOCOL.md](PROTOCOL.md).
 
-## Use
+</details>
 
-### Web interface
+### Firmware compatibility
+
+Everything works on firmware 1.7 and 1.8. On 1.3.3 everything works over Bluetooth, and WiFi transfer is untested. Check yours with `pocket-libre status`.
+
+<details>
+<summary><b>Feature by feature</b></summary>
+<br>
+
+Firmware matters more than you would expect, the device's WiFi behaviour
+differs enough between versions that a sequence confirmed on one can strand
+another. Check yours with `pocket-libre status`.
+
+| | 1.3.3 | 1.7 | 1.8 |
+|---|---|---|---|
+| Scan, connect, authenticate | Works | Works | Works |
+| Status, storage, file listing | Works | Works | Works |
+| BLE download (`download`, `sync`, `watch`) | Works | Works | Works |
+| Transcribe, diarize, summarize, web UI | Works | Works | Works |
+| WiFi AP handshake | Works | Works | Works |
+| WiFi file transfer (`wifi-transfer`) | Untested | **Works** (WiFi firmware V9) | **Works** (WiFi firmware V9) |
+
+The 1.7 results come from a field report
+([#9](https://github.com/shahcolate/pocket-libre/pull/9)) on WiFi firmware V9.
+
+**Everything works on firmware 1.7 and 1.8.** The BLE path is slower (tens of KB/s on
+1.8, as little as 3 to 4 KB/s on 1.3.3) but it is what `download`, `sync` and
+`watch` use. `wifi-transfer` pulls recordings over the device's WiFi access
+point at about 1 MB/s; see [WiFi transfer](#wifi-transfer).
+
+WiFi transfer works on firmware 1.7 and 1.8, and `wifi-transfer` refuses
+other firmware unless you pass `--force`; it then restarts the access point
+for every file, which works on both known versions. On 1.3.3 the BLE side
+looks the same, but nobody has tried it.
+
+Other firmware versions are untested. If you have one, `pocket-libre status`
+and `pocket-libre explore` output would be genuinely useful in an issue.
+
+</details>
+
+### WiFi transfer
+
+`pocket-libre wifi-transfer` downloads over the device's own access point at about 1 MB/s, against tens of KB/s for Bluetooth. Your computer is off its usual WiFi while it runs. [How it works and what it needs](docs/wifi-transfer.md).
+
+## Models
+
+### Local models
+
+Summaries, entities, mind maps, chat and speaker labels can run on a model on
+your own machine (or your LAN), so nothing leaves it at all. Any server with an
+OpenAI-compatible API works: [Ollama](https://ollama.com), LM Studio,
+llama.cpp, vLLM, or LiteLLM. With Ollama:
 
 ```bash
-pocket-libre web
+ollama pull qwen3:14b
+pocket-libre config --set llm.provider=openai
+pocket-libre config --set llm.model=qwen3:14b
+pocket-libre doctor          # checks the server is up and has the model
 ```
 
-Opens `http://127.0.0.1:8265`. You get device status, one-click download and
-processing, an audio player, transcripts, summaries, mind maps, and a chat box
-for asking questions about any recording.
+`llm.base_url` defaults to Ollama's `http://localhost:11434/v1`; set it for
+any other server, and `llm.api_key` if it needs one. The same settings are in
+the web interface under Settings. With a local provider, an Anthropic key is
+never used, even if one is set.
 
-> The web interface has **no authentication**. It binds to localhost by default.
-> Keep it there. Passing `--host 0.0.0.0` hands your transcripts and your device
-> to everyone on the network.
+Smaller models follow the JSON formats for entities, mind maps and speaker
+labels less reliably. Pocket Libre looks for the JSON inside a chatty answer
+and falls back when there isn't any, but a 7B model will miss more often than
+a 14B one. Very long recordings can also exceed a small model's context window.
 
-### Command line
+For Anthropic, `llm.model` replaces Haiku and `llm.base_url` points the
+Messages API at a proxy. The environment variables `POCKET_LIBRE_LLM_PROVIDER`,
+`POCKET_LIBRE_LLM_MODEL`, `POCKET_LIBRE_LLM_BASE_URL` and `OPENAI_API_KEY`
+override the file.
+
+### Speaker identification
+
+Labeling speakers with pyannote is optional and pulls in more of PyTorch. Without it, the language model labels them, and without that you get one unnamed speaker.
 
 ```bash
-pocket-libre status                 # Battery, firmware, storage
-pocket-libre list                   # What's on the device
-pocket-libre sync                   # Download + transcribe + summarize everything new
-pocket-libre watch                  # Same, but automatically whenever the device appears
-pocket-libre process --input x.mp3  # Process an audio file you already have
-pocket-libre delete --downloaded    # Free up space: remove what's safely downloaded
-pocket-libre search budget review   # Find what was said, across every transcript
-pocket-libre doctor                 # Check the setup and say what to fix
+pip install -e ".[diarize]"
 ```
 
-Leave `watch` running and recordings sync themselves whenever the Pocket comes
-in range. It backs off to five-minute checks while the device is away, so it
-isn't scanning flat out all day.
+<details>
+<summary><b>Why the versions are pinned</b></summary>
+<br>
 
-### Searching transcripts
+The extra pins a tested combination: pyannote.audio 3.x, torch and torchaudio
+below 2.6, `huggingface_hub` below 1.0. Newer versions install fine and then
+fail at runtime (pyannote 4.x renamed the token argument, torch 2.6 refuses the
+3.1 checkpoints, torchaudio 2.9 dropped `AudioMetaData`), so don't lift the
+bounds without testing diarization end to end. On Windows, pyannote 4.x also
+needs FFmpeg's full-shared DLLs on `PATH` for torchcodec; the pinned 3.x stack
+does not. Diarization falls back to the language model and then to a heuristic
+if pyannote won't load, so a mismatch costs you speaker labels, not the
+transcript. See [#57](https://github.com/shahcolate/pocket-libre/issues/57).
 
-`pocket-libre search` finds the transcript lines that contain every word of
-the query, newest recording first, with the time into the recording and the
-speaker:
+</details>
 
-```bash
-pocket-libre search next quarter budget
-pocket-libre search --speaker Host -C 2 deadline     # two lines of context
-pocket-libre search --since 2026-10-01 --regex "due (by|on)"
-pocket-libre search --json invoice | jq .            # for scripts
-```
+### API keys
 
-In the web interface, the Library search box does the same. Click a match to
-play the recording from that moment.
+| Key | What it does | Cost | Where |
+|-----|--------------|------|-------|
+| **Anthropic** | Summaries, entity extraction, mind maps, chat | ~$0.02/recording | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
+| **HuggingFace** | Speaker identification via pyannote | Free | [huggingface.co](https://huggingface.co/settings/tokens) |
 
-### Freeing up space on the device
+Both are optional. Without an Anthropic key you still get local transcription,
+and a [local model](#local-models) can do everything the key does. Without a
+HuggingFace token, speaker labeling falls back to the language model, and then
+to a single unnamed speaker.
 
-`pocket-libre delete --downloaded` removes from the device every recording that
-has a complete copy on your disk, and keeps everything else. Deleting can't be
-undone, so "complete" is strict: the copy must be exactly the size the device
-announced when it was downloaded, and the device must still list the recording
-with the same length. Copies from older versions of pocket-libre, including
-web UI downloads from before the fix for #46, don't count and are kept. It
-lists what it will delete and asks first (`--yes` skips the question).
+That cost estimate assumes Claude Haiku 4.5 at $1 and $5 per million input and
+output tokens, on a half-hour recording with summary, entities, and mind map all
+enabled. Every command prints what it actually spent.
 
-`sync`, `download-all` and `wifi-transfer` take `--delete-after` to do the same
-once they finish. To delete one recording, use
-`pocket-libre delete --date 2026-10-03 --timestamp 20261003143216`.
+## Reference
 
-## All commands
+### All commands
+
+<details>
+<summary><b>Every command</b></summary>
+<br>
 
 | Command | Description |
 |---------|-------------|
@@ -274,7 +360,7 @@ once they finish. To delete one recording, use
 | `repair` | Remove the duplicated fragments from BLE downloads made on firmware 1.8.9 before the fix ([#42](https://github.com/shahcolate/pocket-libre/issues/42)) |
 | `transcribe` | Transcribe locally with Whisper |
 | `convert` | Convert raw audio to WAV |
-| `wifi-transfer` | Download over WiFi instead of BLE, about 1 MB/s ([details](#wifi-transfer)) |
+| `wifi-transfer` | Download over WiFi instead of BLE, about 1 MB/s ([details](docs/wifi-transfer.md)) |
 | `wifi-discover` | Sweep the device's WiFi AP for listening sockets (diagnostic) |
 | `explore` | Dump GATT services and characteristics |
 | `sniff` | Subscribe to all BLE notifications |
@@ -282,7 +368,13 @@ once they finish. To delete one recording, use
 
 Every command takes `--help`.
 
-## Configuration
+</details>
+
+### Configuration
+
+<details>
+<summary><b>The config file</b></summary>
+<br>
 
 `~/.pocket-libre/config.toml`:
 
@@ -316,231 +408,89 @@ Set values directly with `pocket-libre config --set device.address=...`.
 Resolution order is CLI flag → environment variable → config file → default,
 so `ANTHROPIC_API_KEY` in your shell overrides the file.
 
-## API keys
+`analysis.enabled` also takes `mind_map` and `key_quotes`. The web interface has
+switches for them under Settings.
 
-| Key | What it does | Cost | Where |
-|-----|--------------|------|-------|
-| **Anthropic** | Summaries, entity extraction, mind maps, chat | ~$0.02/recording | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
-| **HuggingFace** | Speaker identification via pyannote | Free | [huggingface.co](https://huggingface.co/settings/tokens) |
+</details>
 
-Both are optional. Without an Anthropic key you still get local transcription,
-and a [local model](#local-models) can do everything the key does. Without a
-HuggingFace token, speaker labeling falls back to the language model, and then
-to a single unnamed speaker.
+### Searching transcripts
 
-That cost estimate assumes Claude Haiku 4.5 at $1 and $5 per million input and
-output tokens, on a half-hour recording with summary, entities, and mind map all
-enabled. Every command prints what it actually spent.
+<details>
+<summary><b>Filters, context, regular expressions and JSON</b></summary>
+<br>
 
-### Local models
-
-Summaries, entities, mind maps, chat and speaker labels can run on a model on
-your own machine (or your LAN), so nothing leaves it at all. Any server with an
-OpenAI-compatible API works: [Ollama](https://ollama.com), LM Studio,
-llama.cpp, vLLM, or LiteLLM. With Ollama:
+`pocket-libre search` finds the transcript lines that contain every word of
+the query, newest recording first, with the time into the recording and the
+speaker:
 
 ```bash
-ollama pull qwen3:14b
-pocket-libre config --set llm.provider=openai
-pocket-libre config --set llm.model=qwen3:14b
-pocket-libre doctor          # checks the server is up and has the model
+pocket-libre search next quarter budget
+pocket-libre search --speaker Host -C 2 deadline     # two lines of context
+pocket-libre search --since 2026-10-01 --regex "due (by|on)"
+pocket-libre search --json invoice | jq .            # for scripts
 ```
 
-`llm.base_url` defaults to Ollama's `http://localhost:11434/v1`; set it for
-any other server, and `llm.api_key` if it needs one. The same settings are in
-the web interface under Settings. With a local provider, an Anthropic key is
-never used, even if one is set.
+In the web interface, the Library search box does the same. Click a match to
+play the recording from that moment.
 
-Smaller models follow the JSON formats for entities, mind maps and speaker
-labels less reliably. Pocket Libre looks for the JSON inside a chatty answer
-and falls back when there isn't any, but a 7B model will miss more often than
-a 14B one. Very long recordings can also exceed a small model's context window.
+</details>
 
-For Anthropic, `llm.model` replaces Haiku and `llm.base_url` points the
-Messages API at a proxy. The environment variables `POCKET_LIBRE_LLM_PROVIDER`,
-`POCKET_LIBRE_LLM_MODEL`, `POCKET_LIBRE_LLM_BASE_URL` and `OPENAI_API_KEY`
-override the file.
+### Freeing up space on the device
+
+<details>
+<summary><b>Delete only what is safely on your disk</b></summary>
+<br>
+
+`pocket-libre delete --downloaded` removes from the device every recording that
+has a complete copy on your disk, and keeps everything else. Deleting can't be
+undone, so "complete" is strict: the copy must be exactly the size the device
+announced when it was downloaded, and the device must still list the recording
+with the same length. Copies from older versions of pocket-libre, including
+web UI downloads from before the fix for #46, don't count and are kept. It
+lists what it will delete and asks first (`--yes` skips the question).
+
+`sync`, `download-all` and `wifi-transfer` take `--delete-after` to do the same
+once they finish. To delete one recording, use
+`pocket-libre delete --date 2026-10-03 --timestamp 20261003143216`.
+
+</details>
+
+### Troubleshooting
+
+Run `pocket-libre doctor --connect` first. The [troubleshooting guide](docs/troubleshooting.md) covers devices that aren't found, failed logins, slow or short downloads, and Windows Bluetooth adapters.
 
 ## Protocol
 
-The Pocket speaks a plain ASCII command protocol over BLE GATT, and the audio is
-ordinary MP3 at 16 kHz mono, around 32 kbps. No encryption, no DRM, no
-proprietary codec. [PROTOCOL.md](PROTOCOL.md) has the full command reference.
+The Pocket speaks a plain ASCII command protocol over BLE GATT, and the audio is ordinary MP3 at 16 kHz mono, around 32 kbps. No encryption, no DRM, no proprietary codec. [PROTOCOL.md](PROTOCOL.md) has the full command reference, if you want to build something of your own.
 
-## WiFi transfer
+## Roadmap
 
-On firmware 1.7 and 1.8 the device can raise a WiFi access point and serve
-recordings over it at about 1 MB/s, instead of the tens of KB/s that BLE manages. An hour
-of audio (about 14 MB) takes 15–20 s instead of many minutes.
-
-```bash
-# Every recording not downloaded yet, into <output dir>/<date>/<timestamp>.mp3
-pocket-libre wifi-transfer
-
-# Only recent ones
-pocket-libre wifi-transfer --since 2026-10-01
-
-# One recording
-pocket-libre wifi-transfer --date 2026-10-03 --timestamp 20261003143216
-```
-
-What it does:
-
-1. Connects over BLE and authenticates. It checks the firmware (1.7 or 1.8)
-   and the battery (above 10%).
-2. Raises the device's access point and moves **this machine's WiFi** onto it.
-   The network is hidden and WPA2-protected; its password is the first 8
-   characters of your session key.
-3. Requests each recording as a BLE transfer and switches it to WiFi, which is
-   how the vendor app does it, then saves the file. The device serves two files
-   per access-point session on 1.8 and one on 1.7, so the AP is restarted in
-   between (about 15 s each time).
-4. Lowers the access point and puts this machine back on its usual network. It
-   does this after errors and Ctrl-C too.
-
-Requirements and caveats:
-
-- **Joining the network automatically** needs NetworkManager on Linux, netsh on
-  Windows, or networksetup on macOS. The macOS backend is new and has not yet
-  been confirmed against a real device
-  ([#17](https://github.com/shahcolate/pocket-libre/issues/17)) — if it gives
-  you trouble, `--wifi manual` prints the network name and password and waits
-  while you join it yourself. The network is hidden, so joining by hand means
-  **Other Network…** in the WiFi menu, once per access-point session: before
-  every file on firmware 1.7.
-- **While it runs, this machine has no internet over WiFi.** With Ethernet
-  connected you keep internet over the cable. On Linux, the temporary profile
-  doesn't take over the default route.
-- **The temporary profile holds the AP password while it exists** (NetworkManager
-  or Windows profile store). It's deleted when the command ends.
-- **Close the vendor app first.** The device takes one BLE connection at a
-  time.
-
-How the transfer works on the wire is in
-[PROTOCOL.md](PROTOCOL.md#wifi-transfer-fast--decoded-on-firmware-18).
-
-## Troubleshooting
-
-**The device stopped responding over BLE after a WiFi command.** This was
-reported on firmware 1.8 when raising the access point by hand
-([#4](https://github.com/shahcolate/pocket-libre/issues/4)), and `APP&WIFIC`
-can't recover it because BLE is already gone. **Power-cycle the device
-physically**: hold the power button until it switches off, then turn it back
-on. It will start advertising again. Nothing on the device is lost; recordings
-are on its internal storage.
-
-**The device isn't found right after a WiFi transfer.** Give it up to a minute
-before the next run: right after a session it sometimes drops new BLE
-connections. Also check that the vendor app hasn't reconnected in the
-background.
-
-**`wifi-transfer` can't join the network.** The access point is hidden, so it
-won't show up in a WiFi scan; that is expected. On Linux, check that
-NetworkManager manages your WiFi interface (`nmcli device`), or pick one with
-`--iface`. On macOS, check which device is the WiFi one
-(`networksetup -listallhardwareports`) and pass it with `--iface` if the
-command picked the wrong one. As a fallback, `--wifi manual` lets you join it
-yourself.
-
-**Connecting fails on and off, on Windows.** Subscribing to notifications
-sometimes fails with a WinRT error — `WinError -2147483629` ("object was
-closed") or `-2147023673` ("operation canceled") — on a link that is otherwise
-fine, and `status` or **Test connection** then reports an authentication
-failure. Those subscriptions are now retried, which clears most of it. If it
-persists, the adapter is worth suspecting before the device: one report traced
-repeated failures to a TP-Link Archer TX20E (Realtek RTL8852B) and they went
-away entirely with an Intel AX210
-([#49](https://github.com/shahcolate/pocket-libre/issues/49)). The same device
-working from another machine is a good sign that's what you're looking at.
-
-**`pocket-libre scan` finds nothing.** Make sure the device is on and not
-connected to the vendor app — it accepts one BLE connection at a time, so
-force-quit the phone app first. On Linux, BLE scanning usually needs
-`bluetoothd` running and your user in the `bluetooth` group.
-
-**Pairing a factory-reset Pocket fails on Linux.** Pairing needs a BlueZ
-version that supports the Bluetooth LE bearer setting. On systems where that
-setting is experimental, enable `Experimental = true` under `[General]` in
-`/etc/bluetooth/main.conf` and restart `bluetoothd`.
-
-**Authentication fails.** The session key is per *account*, not per device, so
-a key captured from one phone works for every device on that account — but it
-changes if you sign in as someone else. Re-capture it with the
-[logcat method](#getting-your-session-key). Keys are 16 characters.
-
-**Downloads are slow.** That is expected over BLE: tens of KB/s on firmware
-1.7 and 1.8, and 3–4 KB/s on 1.3.3. On 1.7 and 1.8, `pocket-libre wifi-transfer`
-runs at about 1 MB/s. Otherwise, `pocket-libre watch` runs in the background
-and syncs new recordings as they appear.
-
-**A download came back short.** The device occasionally drops a transfer.
-`download` retries on its own; if it keeps failing, move the device closer and
-close the vendor app. Partial files are never left behind under the final
-name.
-
-**Recordings tick about once a second (firmware 1.8.9).** BLE downloads made
-before the fix for [#42](https://github.com/shahcolate/pocket-libre/issues/42)
-kept a duplicated fragment from every 4 KB the device sent. Run
-`pocket-libre repair ~/"Pocket Libre"` (or whichever folder you save to).
-It fixes the affected files in place, keeps each original as `<name>.mp3.orig`,
-and leaves healthy files alone; `--dry-run` shows what it would change.
-Transcripts made from the old files can be redone with `process`.
-
-**Transcription is slow or runs out of memory.** Whisper model size is the
-lever: `pocket-libre config --set defaults.whisper_model=base.en` is much
-lighter than `large`. Diarization needs PyTorch and a HuggingFace token; without them the
-pipeline falls back to a heuristic speaker split.
-
-**Something else.** Run `pocket-libre doctor --connect` first: it checks most
-of the above and says what to fix. If that doesn't sort it out, open an issue
-with its output. It never prints your session key, which is also your device's
-WiFi password, but scrub it from anything else you paste.
-
-## Status
-
-- [x] BLE scanning and device discovery
-- [x] Full command protocol (`APP&`/`MCU&`)
-- [x] Device status, file listing, downloads
-- [x] MP3 capture and playback
-- [x] Local Whisper transcription
-- [x] Speaker diarization (pyannote, with Claude and heuristic fallbacks)
-- [x] Claude summarization, entity extraction, mind maps, chat
-- [x] Web interface
-- [x] Config file and setup wizard
-- [x] Auto-connect and background sync (`watch`)
-- [x] WiFi AP handshake (BLE side), firmware 1.8 sequence
-- [x] WiFi transfer socket (TCP 8475) and stream format decoded (firmware 1.8)
-- [x] WiFi transfer confirmed on firmware 1.7 (one file per access-point session)
-- [x] `wifi-transfer` over WiFi, with automatic join on Linux and Windows
-- [x] Deleting recordings from the device, only when a verified copy is on disk
-- [x] USB mass storage mode on and off (`usb`)
-- [x] Local language models (Ollama and any OpenAI-compatible server)
-- [x] Searching every transcript (`search`, and the web Library)
-- [x] Setup checks (`doctor`)
-- [ ] Copying recordings over USB once the device is in mass storage mode
+- [x] Bluetooth sync, local transcription, speaker labels
+- [x] Summaries, entities, mind maps and chat
+- [x] WiFi transfer on firmware 1.7 and 1.8
+- [x] Local language models
+- [x] Search across every transcript
+- [x] Pairing without the vendor app
+- [ ] Copying recordings over USB in mass storage mode
 - [ ] Several files over one WiFi connection
 - [ ] WiFi transfer on other firmware
 
 ## Contributing
 
-Pull requests welcome. The things that would help most right now:
+Pull requests are welcome, and you don't need a Pocket to help. If you have one, these help most:
 
-1. **Try `wifi-transfer` on other firmware** (anything but 1.7 and 1.8, with
-   `--force`) and report what happens: `pocket-libre status` output, and
-   whether the AP came up and the files arrived.
-2. **Test on other firmware.** Run `pocket-libre explore` and share the output.
-3. **Report protocol differences.** Capture with PacketLogger and open an issue.
+1. **Try `wifi-transfer --force`** on firmware other than 1.7 and 1.8, and report whether the access point came up and the files arrived.
+2. **Run `pocket-libre explore`** on other firmware and share the output.
+3. **Report protocol differences** with a PacketLogger or HCI capture.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) covers development setup and how to run the
-tests.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers development setup, the tests, and working on the interface with sample data. If pocket-libre is useful to you, a star helps other Pocket owners find it.
 
 ## Legal
 
-This project reverse-engineers a Bluetooth protocol for personal
-interoperability, protected under DMCA Section 1201 exemptions. Nothing here
-circumvents DRM, because there is none; the audio is unencrypted MP3. You own
-your device. You own your recordings.
+pocket-libre reverse-engineers a Bluetooth protocol for personal interoperability, protected under DMCA Section 1201 exemptions. Nothing here circumvents DRM, because there is none; the audio is unencrypted MP3. You own your device. You own your recordings.
+
+This is an independent project. It isn't affiliated with or endorsed by the maker of Pocket, and the device pictured is an illustration. Check the consent rules where you live before you record other people.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The web interface includes the [Inter](https://github.com/rsms/inter) typeface under the SIL Open Font License.

@@ -1,11 +1,12 @@
 """Web API path safety and secret masking."""
 
+import re
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from pocket_libre.commands import Recording
+from pocket_libre.commands import Recording, save_recording
 from pocket_libre.web import app as webapp
 
 
@@ -61,17 +62,94 @@ def test_lists_local_recordings(client):
     assert [x["timestamp"] for x in r.json()] == ["20260328001919"]
 
 
-def test_recording_detail_stops_click_propagation():
-    static_html = Path(webapp.__file__).parent / "static" / "index.html"
-    html = static_html.read_text(encoding="utf-8")
-    assert 'onclick="event.stopPropagation()"' in html
+def _static(name):
+    return (Path(webapp.__file__).parent / "static" / name).read_text(encoding="utf-8")
+
+
+def test_recording_detail_is_not_inside_a_clickable_card():
+    """Regression for #53: a click in the chat box collapsed the recording,
+    because the detail was nested in the card that toggled it."""
+    html = _static("index.html")
+    shelf, reader = html.index('id="localRecordings"'), html.index('id="reader"')
+    assert html.index("</div>", shelf) < reader
+    assert "onclick" not in html
 
 
 def test_progress_done_state_clears_active_spinners():
-    static_html = Path(webapp.__file__).parent / "static" / "index.html"
-    html = static_html.read_text(encoding="utf-8")
-    assert "state === 'active' || state === 'done'" in html
-    assert "l.querySelector('.spinner')?.remove()" in html
+    js = _static("app.js")
+    assert "state === 'active' || state === 'done'" in js
+    assert "l.querySelector('.spinner')?.remove()" in js
+
+
+def test_page_assets_are_served_and_stay_on_this_host(client):
+    """The page is private by construction: it names no other host to load
+    from, and its policy tells the browser to refuse one."""
+    html = client.get("/").text
+    assert "default-src 'self'" in html
+    assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', html)
+    assets += [f"/static/{name}" for name in re.findall(r"url\(([\w.-]+)\)", _static("app.css"))]
+    assert len(assets) >= 6
+    for asset in assets:
+        r = client.get(asset)
+        assert r.status_code == 200, asset
+        assert r.headers["cache-control"] == "no-cache"
+    assert not re.search(r'<(?:script|link|img)[^>]+(?:src|href)="(?:https?:)?//', html)
+
+
+def test_static_files_do_not_escape_their_folder(client):
+    assert client.get("/static/%2e%2e/app.py").status_code == 404
+
+
+# ── Library listing ─────────────────────────────
+
+
+def test_recordings_carry_a_title_preview_time_and_duration(client, out_root):
+    folder, stem = out_root / "2026-03-28", "20260328001919"
+    (folder / f"{stem}_summary.md").write_text(
+        f"# {stem}\n\n## Summary\n**Maya** has the keys.\n\n---\n\n## Full Transcript\n\n[00:00] A: hi")
+    (folder / f"{stem}_entities.json").write_text('{"topics": ["The second bakery", "Ovens"]}')
+    rec = Recording("2026-03-28", stem, 95)
+    save_recording(folder / f"{stem}.mp3", b"\xff\xf3fake", True, rec)
+
+    [item] = client.get("/api/local/recordings").json()
+    assert item["title"] == "The second bakery"
+    assert item["preview"] == "Maya has the keys."
+    assert item["recorded_at"] == "2026-03-28T00:19:19+00:00"
+    assert (item["duration_s"], item["duration_estimated"]) == (95, False)
+
+    (folder / f"{stem}_mind_map.json").write_text('{"topic": "Harbour Street"}')
+    assert client.get("/api/local/recordings").json()[0]["title"] == "Harbour Street"
+
+
+@pytest.mark.parametrize("analysis", ["not json", "[]", '{"topics": "x"}', '{"topics": [{"a": 1}]}',
+                                      '{"topics": []}', '{"topic": 5}'])
+def test_odd_analysis_files_do_not_break_the_library(client, out_root, analysis):
+    folder = out_root / "2026-03-28"
+    for kind in ("entities", "mind_map"):
+        (folder / f"20260328001919_{kind}.json").write_text(analysis)
+    r = client.get("/api/local/recordings")
+    assert r.status_code == 200
+    assert r.json()[0]["title"] is None
+
+
+def test_duration_without_a_download_record_is_marked_as_an_estimate(client, out_root):
+    (out_root / "2026-03-28" / "20260328001919.mp3").write_bytes(b"\0" * 40_000)
+    [item] = client.get("/api/local/recordings").json()
+    assert (item["duration_s"], item["duration_estimated"]) == (10, True)
+
+
+def test_a_long_preview_ends_on_a_whole_word(client, out_root):
+    (out_root / "2026-03-28" / "20260328001919_summary.md").write_text("word " * 100)
+    preview = client.get("/api/local/recordings").json()[0]["preview"]
+    assert preview.endswith("word…") and len(preview) <= 241
+
+
+def test_analysis_choices_are_saved(client, monkeypatch):
+    saved = {}
+    monkeypatch.setattr(webapp, "save_config", saved.update)
+    r = client.put("/api/config", json={"analysis": {"enabled": "summary,mind_map"}})
+    assert r.status_code == 200
+    assert saved["analysis"] == {"enabled": "summary,mind_map"}
 
 
 # ── Path traversal ──────────────────────────────

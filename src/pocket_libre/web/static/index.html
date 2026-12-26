@@ -2,1060 +2,188 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Nothing here may load from, or send to, another host. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#090D18">
+<meta name="referrer" content="no-referrer">
 <title>Pocket Libre</title>
-<style>
-:root {
-  --bg: #1a1b26; --bg2: #24283b; --bg3: #2f3347;
-  --fg: #c0caf5; --fg2: #a9b1d6; --dim: #565f89;
-  --accent: #7aa2f7; --green: #9ece6a; --yellow: #e0af68;
-  --red: #f7768e; --cyan: #7dcfff; --border: #3b4261;
-}
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); min-height: 100vh; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-
-.header { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 1rem 2rem; display: flex; align-items: center; gap: 1rem; }
-.header h1 { font-size: 1.3rem; font-weight: 600; }
-.header .subtitle { color: var(--dim); font-size: 0.85rem; }
-.status-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); margin-left: auto; }
-.status-dot.connected { background: var(--green); }
-.status-dot.error { background: var(--red); }
-
-.tabs { display: flex; background: var(--bg2); border-bottom: 1px solid var(--border); padding: 0 2rem; }
-.tab { padding: 0.75rem 1.25rem; cursor: pointer; color: var(--dim); border-bottom: 2px solid transparent; font-size: 0.9rem; transition: all 0.2s; }
-.tab:hover { color: var(--fg); }
-.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-
-.content { max-width: 1000px; margin: 0 auto; padding: 2rem; }
-.panel { display: none; }
-.panel.active { display: block; }
-
-.card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1rem; }
-.card h3 { font-size: 1rem; margin-bottom: 1rem; color: var(--accent); }
-
-.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; }
-.stat { text-align: center; }
-.stat .value { font-size: 2rem; font-weight: 700; color: var(--accent); }
-.stat .label { font-size: 0.8rem; color: var(--dim); margin-top: 0.25rem; }
-
-.btn { padding: 0.5rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); color: var(--fg); cursor: pointer; font-size: 0.85rem; transition: all 0.15s; }
-.btn:hover { background: var(--border); }
-.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-.btn.primary:hover { opacity: 0.9; }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-group { display: flex; gap: 0.5rem; margin-top: 1rem; }
-
-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-th { text-align: left; padding: 0.6rem 0.75rem; color: var(--dim); border-bottom: 1px solid var(--border); font-weight: 500; }
-td { padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--bg3); }
-tr:hover td { background: var(--bg3); }
-
-.progress-bar { width: 100%; height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; margin-top: 0.5rem; }
-.progress-bar .fill { height: 100%; background: var(--accent); transition: width 0.3s; border-radius: 3px; }
-
-.form-group { margin-bottom: 1rem; }
-.form-group label { display: block; font-size: 0.85rem; color: var(--dim); margin-bottom: 0.3rem; }
-.form-group input, .form-group select { width: 100%; padding: 0.5rem 0.75rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--fg); font-size: 0.9rem; }
-.form-group input:focus, .form-group select:focus { outline: none; border-color: var(--accent); }
-.form-group .hint { font-size: 0.75rem; color: var(--dim); margin-top: 0.2rem; }
-
-.toast { position: fixed; bottom: 2rem; right: 2rem; padding: 0.75rem 1.25rem; border-radius: 8px; font-size: 0.85rem; z-index: 100; animation: slideIn 0.3s; }
-.toast.success { background: var(--green); color: var(--bg); }
-.toast.error { background: var(--red); color: var(--bg); }
-.toast.info { background: var(--accent); color: var(--bg); }
-@keyframes slideIn { from { transform: translateY(20px); opacity: 0; } }
-
-.empty { text-align: center; padding: 3rem; color: var(--dim); }
-
-.recording-detail { background: var(--bg3); border-radius: 6px; padding: 1rem; margin-top: 0.5rem; display: none; }
-.recording-detail.open { display: block; }
-.recording-detail audio { width: 100%; margin: 0.5rem 0; }
-.recording-detail pre { white-space: pre-wrap; font-size: 0.8rem; max-height: 300px; overflow-y: auto; padding: 0.75rem; background: var(--bg); border-radius: 4px; margin: 0.5rem 0; }
-.transcript-full { background: var(--bg); border-radius: 6px; padding: 1rem; margin: 0.5rem 0; max-height: 70vh; overflow-y: auto; }
-.transcript-full .t-line { padding: 0.35rem 0; border-bottom: 1px solid var(--border); display: flex; gap: 0.75rem; font-size: 0.85rem; line-height: 1.5; }
-.transcript-full .t-line:last-child { border-bottom: none; }
-.transcript-full .t-ts { color: var(--dim); font-size: 0.75rem; flex-shrink: 0; min-width: 3.5rem; padding-top: 0.1rem; font-family: monospace; }
-.transcript-full .t-spk { color: var(--accent); font-weight: 600; flex-shrink: 0; min-width: 6rem; font-size: 0.8rem; padding-top: 0.05rem; }
-.transcript-full .t-txt { color: var(--fg); flex: 1; }
-.transcript-toggle { background: none; border: none; color: var(--dim); cursor: pointer; font-size: 0.8rem; margin-left: 0.5rem; }
-.transcript-toggle:hover { color: var(--accent); }
-.recording-detail .summary { line-height: 1.6; font-size: 0.85rem; }
-.recording-detail .summary h1, .recording-detail .summary h2, .recording-detail .summary h3 { color: var(--accent); margin: 0.75rem 0 0.3rem; }
-.recording-detail .summary ul { padding-left: 1.5rem; }
-.recording-detail .summary li { margin: 0.2rem 0; }
-
-.step-list { list-style: none; }
-.step-list li { padding: 0.4rem 0; color: var(--dim); display: flex; align-items: center; gap: 0.5rem; }
-.step-list li.active { color: var(--fg); }
-.step-list li.done { color: var(--green); }
-.step-list li.error { color: var(--red); }
-.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--dim); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.pill { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 12px; font-size: 0.75rem; margin: 0.15rem; }
-.pill.people { background: rgba(122,162,247,0.2); color: var(--accent); }
-.pill.topic { background: rgba(158,206,106,0.15); color: var(--green); border: 1px solid rgba(158,206,106,0.3); }
-.pill.action { background: rgba(224,175,104,0.15); color: var(--yellow); }
-.pill.decision { background: rgba(125,207,255,0.15); color: var(--cyan); }
-.pill.date { background: rgba(247,118,142,0.15); color: var(--red); }
-
-.mind-map { padding: 0.5rem 0; }
-.mind-map .branch { margin: 0.5rem 0 0.5rem 1rem; }
-.mind-map .branch-label { font-weight: 600; color: var(--accent); cursor: pointer; user-select: none; }
-.mind-map .branch-label:before { content: "▸ "; font-size: 0.8em; }
-.mind-map .branch-label.open:before { content: "▾ "; }
-.mind-map .leaves { display: none; margin: 0.25rem 0 0 1.25rem; }
-.mind-map .leaves.open { display: block; }
-.mind-map .leaf { padding: 0.15rem 0; color: var(--fg2); font-size: 0.85rem; }
-.mind-map .leaf:before { content: "• "; color: var(--dim); }
-
-.chat-box { margin-top: 1rem; border-top: 1px solid var(--border); padding-top: 1rem; }
-.chat-box h4 { color: var(--accent); margin-bottom: 0.5rem; }
-.chat-messages { max-height: 200px; overflow-y: auto; margin-bottom: 0.5rem; }
-.chat-msg { padding: 0.4rem 0; font-size: 0.85rem; }
-.chat-msg.user { color: var(--dim); }
-.chat-msg.ai { color: var(--fg); margin-bottom: 0.5rem; }
-.chat-input { display: flex; gap: 0.5rem; }
-.chat-input input { flex: 1; padding: 0.4rem 0.6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--fg); font-size: 0.85rem; }
-.chat-input input:focus { outline: none; border-color: var(--accent); }
-
-.entity-section { margin: 0.5rem 0; }
-.entity-section h5 { font-size: 0.8rem; color: var(--dim); margin-bottom: 0.3rem; text-transform: uppercase; letter-spacing: 0.5px; }
-mark { background: var(--yellow); color: var(--bg); border-radius: 2px; padding: 0 1px; }
-</style>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+<div class="atmos" aria-hidden="true"></div>
 
-<div class="header">
-  <h1>Pocket Libre</h1>
-  <span class="subtitle">Your recordings, your keys, your data.</span>
-  <div class="status-dot" id="statusDot" title="Not connected"></div>
-</div>
+<svg hidden>
+  <symbol id="i-home" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="4.5"/><path d="M9 11v2M12 9v6M15 11v2"/></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 12h2l2-6 3 13 3-10 2 5 1.5-2H20"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 20h14"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" stroke-width="3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 6v8M12 17.5v.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-rewind" viewBox="0 0 24 24"><path d="M5 5v5h5"/><path d="M5.5 10a7.5 7.5 0 1 1-1 5"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path d="M19 5v5h-5"/><path d="M18.5 10a7.5 7.5 0 1 0 1 5"/></symbol>
+</svg>
 
-<div class="tabs">
-  <div class="tab active" data-panel="dashboard">Dashboard</div>
-  <div class="tab" data-panel="device">Device Recordings</div>
-  <div class="tab" data-panel="library">Library</div>
-  <div class="tab" data-panel="settings">Settings</div>
-</div>
-
-<div class="content">
-
-  <!-- Dashboard -->
-  <div class="panel active" id="dashboard">
-    <div class="card">
-      <h3>Device Status</h3>
-      <div id="deviceStatus">
-        <div class="empty">Click "Refresh" to connect to your Pocket device.</div>
-      </div>
-      <div class="btn-group">
-        <button class="btn primary" onclick="refreshStatus()">Refresh Status</button>
-      </div>
+<div class="app">
+  <nav class="rail" aria-label="Main">
+    <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="30" height="30">Pocket Libre</a>
+    <div class="tabs">
+      <a href="#/" data-tab="home"><svg><use href="#i-home"/></svg>Home</a>
+      <a href="#/library" data-tab="library"><svg><use href="#i-library"/></svg>Library</a>
+      <a href="#/device" data-tab="device"><svg><use href="#i-device"/></svg>On device</a>
+      <a href="#/settings" data-tab="settings"><svg><use href="#i-settings"/></svg>Settings</a>
     </div>
-    <div class="card">
-      <h3>Quick Actions</h3>
-      <div class="btn-group">
-        <button class="btn primary" onclick="startSyncAll()" id="syncAllBtn">Sync All New Recordings</button>
-        <button class="btn" onclick="switchTab('device'); fetchDeviceRecordings()">View Device Recordings</button>
-        <button class="btn" onclick="switchTab('library'); fetchLocalRecordings()">View Library</button>
-        <button class="btn" onclick="switchTab('settings')">Settings</button>
-      </div>
-    </div>
-    <div class="card" id="syncCard" style="display:none">
-      <h3>Sync Progress</h3>
-      <div id="syncOverall" style="margin-bottom:0.5rem; color:var(--dim)"></div>
-      <ul class="step-list" id="syncStepList"></ul>
-      <div class="progress-bar"><div class="fill" id="syncProgress" style="width:0%"></div></div>
-    </div>
-  </div>
+    <button class="link-state" id="linkState" data-act="refresh-status" title="Check the connection again">
+      <span class="dot" id="statusDot"></span><span id="statusText">Not connected</span>
+    </button>
+  </nav>
 
-  <!-- Device Recordings -->
-  <div class="panel" id="device">
-    <div class="card">
-      <h3>Recordings on Device</h3>
-      <div id="deviceRecordings">
-        <div class="empty">Click "Load Recordings" to see what's on your Pocket.</div>
-      </div>
-      <div class="btn-group" id="deviceBtnGroup">
-        <button class="btn primary" onclick="fetchDeviceRecordings()" id="btnLoadRecs">Load Recordings</button>
-        <button class="btn" onclick="startSyncAll()" id="btnSyncAll">Sync All New</button>
-      </div>
-    </div>
-    <div class="card" id="processCard" style="display:none">
-      <h3>Operation Progress</h3>
-      <ul class="step-list" id="stepList"></ul>
-      <div class="progress-bar"><div class="fill" id="opProgress" style="width:0%"></div></div>
-    </div>
-  </div>
+  <main id="main" tabindex="-1">
+    <section class="view" id="home" hidden></section>
 
-  <!-- Library -->
-  <div class="panel" id="library">
-    <div class="card">
-      <h3>Processed Recordings</h3>
-      <div style="margin-bottom:1rem">
-        <input type="text" id="librarySearch" placeholder="Search recordings and what was said..." oninput="filterLibrary()" style="width:100%;padding:0.5rem 0.75rem;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--fg);font-size:0.9rem;">
+    <section class="view library" id="library" hidden>
+      <div class="shelf">
+        <h1>Library</h1>
+        <label class="search"><svg><use href="#i-search"/></svg>
+          <input type="search" id="librarySearch" placeholder="Search what was said" aria-label="Search recordings and what was said" autocomplete="off">
+          <kbd>/</kbd></label>
+        <div id="localRecordings" class="rec-list"></div>
       </div>
-      <div id="localRecordings">
-        <div class="empty">No recordings yet. Download and process recordings from the Device tab.</div>
-      </div>
-      <div class="btn-group">
-        <button class="btn primary" onclick="fetchLocalRecordings()">Refresh</button>
-      </div>
-    </div>
-  </div>
+      <article class="reader" id="reader" aria-live="off"></article>
+    </section>
 
-  <!-- Settings -->
-  <div class="panel" id="settings">
-    <div class="card">
-      <h3>Device</h3>
-      <div class="form-group">
-        <label>Device Address</label>
-        <div style="display:flex;gap:0.5rem">
-          <input type="text" id="cfgAddress" placeholder="YOUR-DEVICE-ADDRESS" style="flex:1">
-          <button class="btn" onclick="scanForDevice()" id="scanBtn">Scan</button>
+    <section class="view" id="device" hidden>
+      <header class="page-head">
+        <div><h1>On your Pocket</h1><p class="sub" id="deviceSummary">Recordings still on the device.</p></div>
+        <div class="actions">
+          <button class="btn ghost" data-act="load-device" data-needs-device>Refresh</button>
+          <button class="btn" data-act="sync" data-needs-device>Sync new recordings</button>
         </div>
-        <div class="hint">BLE address of your Pocket. Click "Scan" to auto-detect.</div>
-        <div id="scanResults" style="margin-top:0.5rem"></div>
-      </div>
-      <div class="form-group">
-        <label>Session Key</label>
-        <input type="text" id="cfgSessionKey" placeholder="16-character session key">
-        <div class="hint">Authenticates the BLE connection. Capture it from the vendor app's APP&amp;SK&amp; write — see PROTOCOL.md.</div>
-      </div>
-    </div>
-    <div class="card">
-      <h3>API Keys</h3>
-      <div class="form-group">
-        <label>Anthropic API Key</label>
-        <input type="password" id="cfgAnthropicKey" placeholder="sk-ant-...">
-        <div class="hint">For AI summaries (~$0.001/recording). Get one at <a href="https://console.anthropic.com/settings/keys" target="_blank">console.anthropic.com</a></div>
-      </div>
-      <div class="form-group">
-        <label>HuggingFace Token</label>
-        <input type="password" id="cfgHfToken" placeholder="hf_...">
-        <div class="hint">Optional. Enables speaker identification. Get one at <a href="https://huggingface.co/settings/tokens" target="_blank">huggingface.co</a></div>
-      </div>
-    </div>
-    <div class="card">
-      <h3>Language Model</h3>
-      <div class="form-group">
-        <label>Provider</label>
-        <select id="cfgLlmProvider" onchange="onLlmProviderChange()">
-          <option value="anthropic">Anthropic (Claude)</option>
-          <option value="openai">Local or OpenAI-compatible (Ollama, LM Studio, llama.cpp, vLLM)</option>
-        </select>
-        <div class="hint">Used for summaries, analyses, chat and speaker labels. A local server keeps everything on your machines.</div>
-      </div>
-      <div class="form-group">
-        <label>Server URL</label>
-        <input type="text" id="cfgLlmBaseUrl" placeholder="http://localhost:11434/v1">
-        <div class="hint" id="llmBaseUrlHint">The server's OpenAI-compatible endpoint. Ollama's is http://localhost:11434/v1.</div>
-      </div>
-      <div class="form-group">
-        <label>Model</label>
-        <input type="text" id="cfgLlmModel" placeholder="claude-haiku-4-5">
-        <div class="hint" id="llmModelHint">Leave empty for Claude Haiku.</div>
-      </div>
-      <div class="form-group" id="llmApiKeyGroup">
-        <label>Server API Key</label>
-        <input type="password" id="cfgLlmApiKey" placeholder="Most local servers need none">
-      </div>
-    </div>
-    <div class="card">
-      <h3>Preferences</h3>
-      <div class="form-group">
-        <label>Output Directory</label>
-        <input type="text" id="cfgOutputDir" placeholder="~/Pocket Libre">
-      </div>
-      <div class="form-group">
-        <label>Whisper Model</label>
-        <select id="cfgWhisperModel">
-          <option value="tiny.en">tiny.en (fastest, least accurate)</option>
-          <option value="base.en" selected>base.en (good balance)</option>
-          <option value="small.en">small.en (better accuracy)</option>
-          <option value="medium.en">medium.en (high accuracy)</option>
-          <option value="large">large (best accuracy, slow)</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label>Summary Style</label>
-        <select id="cfgSummaryStyle">
-          <option value="meeting">Meeting (action items, decisions)</option>
-          <option value="notes">Notes (key ideas)</option>
-          <option value="call">Call (follow-ups)</option>
-          <option value="raw">Raw (general summary)</option>
-        </select>
-      </div>
-    </div>
-    <div class="btn-group">
-      <button class="btn primary" onclick="saveSettings()">Save Settings</button>
-      <button class="btn" onclick="testConnection()">Test Connection</button>
-    </div>
-  </div>
-</div>
+      </header>
+      <div id="deviceRecordings"></div>
+    </section>
 
-<script>
-// Tab switching
-document.querySelectorAll('.tab').forEach(tab => {
-  tab.addEventListener('click', () => switchTab(tab.dataset.panel));
-});
-
-function switchTab(name) {
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.panel === name));
-  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === name));
-}
-
-function toast(msg, type = 'info') {
-  const el = document.createElement('div');
-  el.className = `toast ${type}`;
-  el.textContent = msg;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 3000);
-}
-
-// Dashboard
-async function refreshStatus() {
-  const el = document.getElementById('deviceStatus');
-  el.innerHTML = '<div class="empty"><span class="spinner"></span> Connecting...</div>';
-  const dot = document.getElementById('statusDot');
-
-  try {
-    const r = await fetch('/api/device/status');
-    if (!r.ok) {
-      const err = await r.json();
-      throw new Error(err.detail || r.statusText);
-    }
-    const d = await r.json();
-    dot.className = 'status-dot connected';
-    dot.title = 'Connected';
-
-    const storagePct = d.storage_total_mb > 0 ? Math.round(100 * d.storage_used_mb / d.storage_total_mb) : 0;
-    el.innerHTML = `
-      <div class="stat-grid">
-        <div class="stat"><div class="value">${d.battery}%</div><div class="label">Battery</div></div>
-        <div class="stat"><div class="value">${d.firmware}</div><div class="label">Firmware</div></div>
-        <div class="stat"><div class="value">${storagePct}%</div><div class="label">Storage Used</div></div>
-        <div class="stat"><div class="value">${d.state_name}</div><div class="label">State</div></div>
-      </div>
-    `;
-  } catch (e) {
-    dot.className = 'status-dot error';
-    dot.title = 'Error';
-    el.innerHTML = `<div class="empty" style="color:var(--red)">${escapeHtml(e.message)}</div>`;
-  }
-}
-
-// Device Recordings
-async function fetchDeviceRecordings() {
-  const el = document.getElementById('deviceRecordings');
-  el.innerHTML = '<div class="empty"><span class="spinner"></span> Loading...</div>';
-
-  try {
-    const r = await fetch('/api/device/recordings');
-    if (!r.ok) {
-      const err = await r.json();
-      throw new Error(err.detail || r.statusText);
-    }
-    const recs = await r.json();
-    if (recs.length === 0) {
-      el.innerHTML = '<div class="empty">No recordings on device.</div>';
-      return;
-    }
-
-    let html = `<table><thead><tr><th>Date</th><th>Timestamp</th><th>Duration</th><th>~Size</th><th>Actions</th></tr></thead><tbody>`;
-    for (const rec of recs) {
-      html += `<tr>
-        <td>${rec.date}</td>
-        <td>${rec.timestamp}</td>
-        <td>${rec.duration_estimate}</td>
-        <td>${(rec.estimated_bytes / 1024).toLocaleString(undefined, {maximumFractionDigits: 0})} KB</td>
-        <td>
-          <button class="btn" onclick="startDownload('${rec.date}','${rec.timestamp}')">Download</button>
-          <button class="btn primary" onclick="startProcess('${rec.date}','${rec.timestamp}')">Download & Process</button>
-        </td>
-      </tr>`;
-    }
-    html += '</tbody></table>';
-    el.innerHTML = html;
-  } catch (e) {
-    el.innerHTML = `<div class="empty" style="color:var(--red)">${escapeHtml(e.message)}</div>`;
-  }
-}
-
-function startDownload(date, ts) { runSSE(`/api/download/${date}/${ts}`); }
-function startProcess(date, ts) { runSSE(`/api/process/${date}/${ts}`); }
-
-function setDeviceBusy(busy) {
-  const ids = ['btnLoadRecs', 'btnSyncAll', 'syncAllBtn'];
-  ids.forEach(id => { const el = document.getElementById(id); if (el) el.disabled = busy; });
-}
-
-function startSyncAll() {
-  const card = document.getElementById('syncCard');
-  const stepList = document.getElementById('syncStepList');
-  const progressBar = document.getElementById('syncProgress');
-  const overall = document.getElementById('syncOverall');
-  const btn = document.getElementById('syncAllBtn');
-  card.style.display = 'block';
-  stepList.innerHTML = '';
-  progressBar.style.width = '0%';
-  overall.textContent = 'Starting sync...';
-  setDeviceBusy(true);
-
-  // Switch to dashboard to show progress
-  switchTab('dashboard');
-
-  const steps = {};
-  const source = new EventSource('/api/sync-all');
-
-  source.onmessage = (event) => {
-    const data = JSON.parse(event.data);
-
-    if (data.step === 'error') {
-      addStep(steps, stepList, 'error', data.message, 'error');
-      toast(data.message, 'error');
-      // Don't close — more recordings may follow
-      return;
-    }
-
-    if (data.step === 'complete') {
-      source.close();
-      overall.textContent = data.message;
-      progressBar.style.width = '100%';
-      addStep(steps, stepList, 'complete', data.message, 'done');
-      toast(data.message, 'success');
-      setDeviceBusy(false);
-      fetchLocalRecordings();
-      return;
-    }
-
-    if (data.step === 'scan') {
-      overall.textContent = data.message;
-      addStep(steps, stepList, 'scan', data.message, 'active');
-      return;
-    }
-
-    // Multi-recording progress
-    if (data.recording && data.total) {
-      overall.textContent = `Recording ${data.recording} of ${data.total}: ${data.step}`;
-      // Overall progress: (completed recordings + current progress) / total
-      const overallPct = Math.round(((data.recording - 1) + (data.progress || 0) / 100) / data.total * 100);
-      progressBar.style.width = overallPct + '%';
-    }
-
-    const key = data.recording ? `${data.step}-${data.recording}` : data.step;
-    const msg = data.message || (data.progress !== undefined ? `${data.progress}%` : '...');
-    addStep(steps, stepList, key, `[${data.recording || ''}/${data.total || ''}] ${data.step}: ${msg}`, 'active');
-  };
-
-  source.onerror = () => {
-    source.close();
-    setDeviceBusy(false);
-    toast('Sync connection lost', 'error');
-  };
-}
-
-function runSSE(url) {
-  const card = document.getElementById('processCard');
-  const stepList = document.getElementById('stepList');
-  const progressBar = document.getElementById('opProgress');
-  card.style.display = 'block';
-  stepList.innerHTML = '';
-  progressBar.style.width = '0%';
-
-  const steps = {};
-  const source = new EventSource(url);
-
-  source.onmessage = (event) => {
-    const data = JSON.parse(event.data);
-
-    if (data.step === 'error') {
-      source.close();
-      addStep(steps, stepList, data.step, data.message, 'error');
-      toast(data.message, 'error');
-      return;
-    }
-
-    if (data.step === 'complete') {
-      source.close();
-      addStep(steps, stepList, data.step, data.message, 'done');
-      progressBar.style.width = '100%';
-      toast('Operation complete!', 'success');
-      fetchLocalRecordings();
-      return;
-    }
-
-    if (data.progress !== undefined) {
-      progressBar.style.width = data.progress + '%';
-    }
-
-    addStep(steps, stepList, data.step, data.message || `${data.progress}%`, 'active');
-  };
-
-  source.onerror = () => {
-    source.close();
-    toast('Connection lost', 'error');
-  };
-}
-
-function addStep(steps, list, name, msg, state) {
-  if (!steps[name]) {
-    const li = document.createElement('li');
-    li.id = 'step-' + name;
-    list.appendChild(li);
-    steps[name] = li;
-  }
-  const li = steps[name];
-  // Mark previous active steps as done when another step starts or completes
-  if (state === 'active' || state === 'done') {
-    list.querySelectorAll('li.active').forEach(l => {
-      if (l !== li) {
-        l.className = 'done';
-        l.querySelector('.spinner')?.remove();
-      }
-    });
-  }
-  const icon = state === 'active' ? '<span class="spinner"></span>' : state === 'done' ? '' : '';
-  li.className = state;
-  li.innerHTML = `${icon} <strong>${name}:</strong> ${msg}`;
-}
-
-// Library
-async function fetchLocalRecordings() {
-  const el = document.getElementById('localRecordings');
-  el.innerHTML = '<div class="empty"><span class="spinner"></span> Loading...</div>';
-
-  try {
-    const r = await fetch('/api/local/recordings');
-    const recs = await r.json();
-
-    if (recs.length === 0) {
-      el.innerHTML = '<div class="empty">No recordings yet. Download and process recordings from the Device tab.</div>';
-      return;
-    }
-
-    let html = '';
-    for (const rec of recs) {
-      const sizeStr = (rec.size_bytes / 1024).toFixed(0);
-      const badges = [];
-      if (rec.has_transcript) badges.push('<span style="color:var(--green)">transcript</span>');
-      if (rec.has_summary) badges.push('<span style="color:var(--cyan)">summary</span>');
-      if (rec.has_entities) badges.push('<span style="color:var(--yellow)">entities</span>');
-      if (rec.has_mind_map) badges.push('<span style="color:var(--accent)">mind map</span>');
-      if (!rec.has_transcript && rec.size_bytes > 0) badges.push('<span style="color:var(--red)">new</span>');
-
-      html += `
-        <div class="card library-card" data-date="${rec.date}" data-ts="${rec.timestamp}" style="cursor:pointer" onclick="toggleDetail(this, '${rec.date}', '${rec.timestamp}')">
-          <div style="display:flex; justify-content:space-between; align-items:center">
-            <div>
-              <strong>${rec.date} / ${rec.timestamp}</strong>
-              <span style="color:var(--dim); margin-left:1rem">${sizeStr} KB</span>
+    <section class="view" id="settings" hidden>
+      <header class="page-head"><div><h1>Settings</h1><p class="sub">Saved on this computer, in <code>~/.pocket-libre/config.toml</code>.</p></div></header>
+      <form id="settingsForm" autocomplete="off">
+        <fieldset>
+          <legend>Your Pocket</legend>
+          <div class="fields">
+            <div class="field">
+              <label for="cfgAddress">Device address</label>
+              <div class="with-btn"><input type="text" id="cfgAddress" placeholder="Scan to find it" spellcheck="false">
+                <button type="button" class="btn ghost" data-act="scan" id="scanBtn">Scan</button></div>
+              <div id="scanResults" class="scan-results" aria-live="polite"></div>
             </div>
-            <div style="display:flex;gap:0.5rem">${badges.join(' ')}</div>
+            <div class="field">
+              <label for="cfgSessionKey">Session key</label>
+              <input type="password" id="cfgSessionKey" placeholder="16 characters" autocomplete="new-password">
+              <p class="hint">Lets this computer talk to your Pocket. <code>pocket-libre pair</code> makes one after a reset, or <a href="https://github.com/shahcolate/pocket-libre#getting-your-session-key" target="_blank" rel="noopener">find the one your app uses</a>.</p>
+            </div>
           </div>
-          <div class="recording-detail" id="detail-${rec.date}-${rec.timestamp}" onclick="event.stopPropagation()"></div>
-        </div>`;
-    }
-    el.innerHTML = html;
-  } catch (e) {
-    el.innerHTML = `<div class="empty" style="color:var(--red)">Failed to load: ${escapeHtml(e.message)}</div>`;
-  }
-}
-
-async function toggleDetail(card, date, ts) {
-  const detail = document.getElementById(`detail-${date}-${ts}`);
-  if (detail.classList.contains('open')) {
-    detail.classList.remove('open');
-    return;
-  }
-  detail.classList.add('open');
-
-  let html = `<audio controls src="/api/local/${date}/${ts}/audio"></audio>`;
-
-  // Fetch analyses, transcript, and summary in parallel
-  const [analysesResp, transcriptResp, summaryResp] = await Promise.allSettled([
-    fetch(`/api/local/${date}/${ts}/analyses`).then(r => r.ok ? r.json() : null),
-    fetch(`/api/local/${date}/${ts}/transcript`).then(r => r.ok ? r.text() : null),
-    fetch(`/api/local/${date}/${ts}/summary`).then(r => r.ok ? r.text() : null),
-  ]);
-
-  const analyses = analysesResp.status === 'fulfilled' ? analysesResp.value : null;
-  const transcript = transcriptResp.status === 'fulfilled' ? transcriptResp.value : null;
-  const summary = summaryResp.status === 'fulfilled' ? summaryResp.value : null;
-
-  // Mind Map
-  if (analyses?.mind_map && analyses.mind_map.branches) {
-    html += renderMindMap(analyses.mind_map);
-  }
-
-  // Entities
-  if (analyses?.entities) {
-    html += renderEntities(analyses.entities);
-  }
-
-  // Summary
-  if (summary) {
-    html += `<h4 style="color:var(--accent);margin:0.75rem 0 0.3rem">Summary</h4><div class="summary">${renderMarkdown(summary)}</div>`;
-  }
-
-  // Key Quotes
-  if (analyses?.key_quotes?.quotes) {
-    html += `<h4 style="color:var(--accent);margin:0.75rem 0 0.3rem">Key Quotes</h4>`;
-    for (const q of analyses.key_quotes.quotes) {
-      html += `<div style="margin:0.4rem 0;padding:0.4rem 0.75rem;border-left:3px solid var(--accent);font-size:0.85rem">
-        <em>"${escapeHtml(q.quote)}"</em>
-        <span style="color:var(--dim)"> — ${escapeHtml(q.speaker)} [${q.timestamp || ''}]</span>
-        ${q.context ? `<div style="color:var(--dim);font-size:0.8rem;margin-top:0.2rem">${escapeHtml(q.context)}</div>` : ''}
-      </div>`;
-    }
-  }
-
-  // Custom analyses
-  if (analyses) {
-    for (const [key, val] of Object.entries(analyses)) {
-      if (['mind_map', 'entities', 'key_quotes'].includes(key)) continue;
-      if (key.startsWith('custom_')) {
-        const name = key.replace('custom_', '');
-        html += `<h4 style="color:var(--accent);margin:0.75rem 0 0.3rem">${escapeHtml(name)}</h4>`;
-        html += `<div class="summary">${renderMarkdown(String(val))}</div>`;
-      }
-    }
-  }
-
-  // Transcript
-  if (transcript) {
-    html += renderTranscript(transcript);
-  }
-
-  // Run Analysis button (if transcript exists but no analyses)
-  if (transcript && !analyses) {
-    html += `<div class="btn-group"><button class="btn" onclick="runAnalysis('${date}','${ts}',this)">Run AI Analysis</button></div>`;
-  }
-
-  // Chat
-  if (transcript) {
-    html += `
-      <div class="chat-box">
-        <h4>Ask about this recording</h4>
-        <div class="chat-messages" id="chat-${date}-${ts}"></div>
-        <div class="chat-input">
-          <input type="text" placeholder="What action items were mentioned?" id="chatInput-${date}-${ts}"
-            onkeydown="if(event.key==='Enter')sendChat('${date}','${ts}')">
-          <button class="btn primary" onclick="sendChat('${date}','${ts}')">Ask</button>
+        </fieldset>
+        <fieldset>
+          <legend>Language model</legend>
+          <p class="aside">Writes summaries, mind maps and answers. A local one keeps everything on your machines.</p>
+          <div class="fields">
+            <div class="choice" role="radiogroup" aria-label="Provider">
+              <label><input type="radio" name="llm" value="anthropic"><span><b>Claude</b>Your own Anthropic key. Transcripts are sent to Anthropic.</span></label>
+              <label><input type="radio" name="llm" value="openai"><span><b>Local or compatible server</b>Ollama, LM Studio, llama.cpp, vLLM.</span></label>
+            </div>
+            <div class="field" id="anthropicKeyGroup">
+              <label for="cfgAnthropicKey">Anthropic API key</label>
+              <input type="password" id="cfgAnthropicKey" placeholder="sk-ant-..." autocomplete="new-password">
+              <p class="hint">About $0.02 for a half-hour recording. <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Get a key</a></p>
+            </div>
+            <div class="field">
+              <label for="cfgLlmModel">Model</label>
+              <input type="text" id="cfgLlmModel" spellcheck="false">
+              <p class="hint" id="llmModelHint"></p>
+            </div>
+            <div class="field">
+              <label for="cfgLlmBaseUrl">Server URL</label>
+              <input type="text" id="cfgLlmBaseUrl" spellcheck="false">
+              <p class="hint" id="llmBaseUrlHint"></p>
+            </div>
+            <div class="field" id="llmApiKeyGroup">
+              <label for="cfgLlmApiKey">Server API key</label>
+              <input type="password" id="cfgLlmApiKey" placeholder="Most local servers need none" autocomplete="new-password">
+            </div>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Transcripts</legend>
+          <div class="fields">
+            <div class="field">
+              <label for="cfgWhisperModel">Whisper model</label>
+              <select id="cfgWhisperModel">
+                <option value="tiny.en">tiny.en: fastest, least accurate</option>
+                <option value="base.en" selected>base.en: good balance</option>
+                <option value="small.en">small.en: better accuracy</option>
+                <option value="medium.en">medium.en: high accuracy</option>
+                <option value="large">large: best accuracy, slow</option>
+              </select>
+              <p class="hint">Runs on this computer.</p>
+            </div>
+            <div class="field">
+              <label for="cfgHfToken">Hugging Face token</label>
+              <input type="password" id="cfgHfToken" placeholder="hf_..." autocomplete="new-password">
+              <p class="hint">Optional and free. Tells speakers apart on this computer. <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Get a token</a></p>
+            </div>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Summaries</legend>
+          <div class="fields">
+            <div class="field">
+              <label for="cfgSummaryStyle">Style</label>
+              <select id="cfgSummaryStyle">
+                <option value="meeting">Meeting: action items and decisions</option>
+                <option value="notes">Notes: key ideas</option>
+                <option value="call">Call: follow-ups</option>
+                <option value="raw">General summary</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="label">Also create</span>
+              <label class="switch"><input type="checkbox" data-analysis="entities"><i></i>People, topics and action items</label>
+              <label class="switch"><input type="checkbox" data-analysis="mind_map"><i></i>Mind map</label>
+              <label class="switch"><input type="checkbox" data-analysis="key_quotes"><i></i>Key quotes</label>
+            </div>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Files</legend>
+          <div class="fields">
+            <div class="field">
+              <label for="cfgOutputDir">Save recordings in</label>
+              <input type="text" id="cfgOutputDir" placeholder="~/Pocket Libre" spellcheck="false">
+            </div>
+          </div>
+        </fieldset>
+        <div class="save-bar">
+          <span id="dirtyNote" class="sub" aria-live="polite"></span>
+          <button type="button" class="btn ghost" data-act="test">Test connection</button>
+          <button type="submit" class="btn">Save settings</button>
         </div>
-      </div>`;
-  }
+      </form>
+    </section>
+  </main>
+</div>
 
-  detail.innerHTML = html;
-}
-
-function renderMindMap(data) {
-  let html = `<h4 style="color:var(--accent);margin:0.75rem 0 0.3rem">Mind Map: ${escapeHtml(data.topic || '')}</h4><div class="mind-map">`;
-  for (const branch of (data.branches || [])) {
-    const id = 'mm-' + Math.random().toString(36).slice(2, 8);
-    html += `<div class="branch">
-      <div class="branch-label" onclick="this.classList.toggle('open');this.nextElementSibling.classList.toggle('open')">${escapeHtml(branch.label)}</div>
-      <div class="leaves">`;
-    for (const leaf of (branch.children || [])) {
-      html += `<div class="leaf">${escapeHtml(typeof leaf === 'string' ? leaf : leaf.label || JSON.stringify(leaf))}</div>`;
-    }
-    html += `</div></div>`;
-  }
-  html += '</div>';
-  return html;
-}
-
-function renderEntities(data) {
-  let html = '';
-  const sections = [
-    { key: 'people', label: 'People', cls: 'people' },
-    { key: 'topics', label: 'Topics', cls: 'topic' },
-    { key: 'action_items', label: 'Action Items', cls: 'action' },
-    { key: 'decisions', label: 'Decisions', cls: 'decision' },
-    { key: 'dates', label: 'Dates & Deadlines', cls: 'date' },
-    { key: 'organizations', label: 'Organizations', cls: 'people' },
-  ];
-
-  let hasSomething = false;
-  let pillsHtml = '';
-  for (const sec of sections) {
-    const items = data[sec.key];
-    if (!items || items.length === 0) continue;
-    hasSomething = true;
-    pillsHtml += `<div class="entity-section"><h5>${sec.label}</h5>`;
-    for (const item of items) {
-      const text = typeof item === 'string' ? item : (item.task ? `${item.owner}: ${item.task}` : JSON.stringify(item));
-      pillsHtml += `<span class="pill ${sec.cls}">${escapeHtml(text)}</span>`;
-    }
-    pillsHtml += '</div>';
-  }
-
-  if (hasSomething) {
-    html += `<h4 style="color:var(--accent);margin:0.75rem 0 0.3rem">Entities</h4>${pillsHtml}`;
-  }
-  return html;
-}
-
-async function sendChat(date, ts) {
-  const input = document.getElementById(`chatInput-${date}-${ts}`);
-  const messages = document.getElementById(`chat-${date}-${ts}`);
-  const question = input.value.trim();
-  if (!question) return;
-
-  input.value = '';
-  messages.innerHTML += `<div class="chat-msg user"><strong>You:</strong> ${escapeHtml(question)}</div>`;
-  messages.innerHTML += `<div class="chat-msg ai" id="chatPending-${date}-${ts}"><span class="spinner"></span> Thinking...</div>`;
-  messages.scrollTop = messages.scrollHeight;
-
-  try {
-    const r = await fetch(`/api/chat/${date}/${ts}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: question }),
-    });
-    const data = await r.json();
-    const pending = document.getElementById(`chatPending-${date}-${ts}`);
-    if (pending) {
-      pending.id = '';
-      pending.innerHTML = `<strong>AI:</strong> ${renderMarkdown(data.response || data.detail || 'No response')}`;
-    }
-  } catch (e) {
-    const pending = document.getElementById(`chatPending-${date}-${ts}`);
-    if (pending) {
-      pending.id = '';
-      pending.className = 'chat-msg error';
-      pending.textContent = `Error: ${e.message}`;
-    }
-  }
-  messages.scrollTop = messages.scrollHeight;
-}
-
-async function runAnalysis(date, ts, btn) {
-  btn.disabled = true;
-  btn.textContent = 'Analyzing...';
-  try {
-    const r = await fetch(`/api/analyze/${date}/${ts}`, { method: 'POST' });
-    if (r.ok) {
-      toast('Analysis complete!', 'success');
-      // Re-open the detail to show new data
-      const detail = document.getElementById(`detail-${date}-${ts}`);
-      detail.classList.remove('open');
-      detail.parentElement.click();
-    } else {
-      const err = await r.json();
-      toast(err.detail || 'Analysis failed', 'error');
-      btn.disabled = false;
-      btn.textContent = 'Run AI Analysis';
-    }
-  } catch (e) {
-    toast('Error: ' + e.message, 'error');
-    btn.disabled = false;
-    btn.textContent = 'Run AI Analysis';
-  }
-}
-
-let searchTimer = null;
-let searchSeq = 0;
-
-function filterLibrary() {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(runLibrarySearch, 250);
-}
-
-async function runLibrarySearch() {
-  const raw = document.getElementById('librarySearch').value.trim();
-  const query = raw.toLowerCase();
-  const seq = ++searchSeq;
-  document.querySelectorAll('.search-hits').forEach(el => el.remove());
-
-  // Matches inside transcripts, grouped by recording.
-  let byRec = {};
-  if (raw.length >= 2) {
-    try {
-      const r = await fetch('/api/search?' + new URLSearchParams({ q: raw, limit: 300 }));
-      if (seq !== searchSeq) return;      // a newer search has started
-      if (r.ok) {
-        for (const h of (await r.json()).hits) {
-          (byRec[`${h.date}/${h.timestamp}`] ||= []).push(h);
-        }
-      }
-    } catch {}
-  }
-
-  document.querySelectorAll('.library-card').forEach(card => {
-    const date = card.dataset.date || '';
-    const ts = card.dataset.ts || '';
-    const hits = byRec[`${date}/${ts}`] || [];
-    const nameMatch = !query || card.textContent.toLowerCase().includes(query)
-      || date.includes(query) || ts.includes(query);
-    card.style.display = (nameMatch || hits.length) ? '' : 'none';
-    if (hits.length) {
-      const box = document.createElement('div');
-      box.className = 'search-hits';
-      box.style.cssText = 'margin-top:0.5rem;font-size:0.85rem';
-      box.innerHTML = hits.slice(0, 5).map(h => `
-        <div class="search-hit" style="padding:0.2rem 0;cursor:pointer" title="Play from here"
-             onclick="event.stopPropagation(); playFrom('${date}', '${ts}', ${h.offset_s ?? 0})">
-          <span style="color:var(--cyan)">${h.clock ? '[' + h.clock + ']' : ''}</span>
-          ${h.speaker ? '<strong>' + escapeHtml(h.speaker) + ':</strong>' : ''}
-          ${highlightSpans(h.text, h.spans)}
-        </div>`).join('')
-        + (hits.length > 5 ? `<div style="color:var(--dim)">and ${hits.length - 5} more</div>` : '');
-      card.insertBefore(box, card.querySelector('.recording-detail'));
-    }
-  });
-}
-
-function highlightSpans(text, spans) {
-  // Spans count code points, as Python does.
-  const chars = Array.from(text);
-  let out = '', pos = 0;
-  for (const [start, end] of spans) {
-    out += escapeHtml(chars.slice(pos, start).join(''));
-    out += '<mark>' + escapeHtml(chars.slice(start, end).join('')) + '</mark>';
-    pos = end;
-  }
-  return out + escapeHtml(chars.slice(pos).join(''));
-}
-
-async function playFrom(date, ts, offset) {
-  const card = document.querySelector(`.library-card[data-date="${date}"][data-ts="${ts}"]`);
-  const detail = document.getElementById(`detail-${date}-${ts}`);
-  if (!card || !detail) return;
-  if (!detail.classList.contains('open')) await toggleDetail(card, date, ts);
-  const audio = detail.querySelector('audio');
-  if (!audio) return;
-  const seek = () => { audio.currentTime = offset; audio.play().catch(() => {}); };
-  if (audio.readyState >= 1) seek(); else audio.addEventListener('loadedmetadata', seek, { once: true });
-}
-
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}
-
-function renderTranscript(raw) {
-  // Parse lines like: [00:15] Speaker 1: Some text here
-  const lines = raw.split('\n').filter(l => l.trim());
-  const parsed = lines.map(l => {
-    const m = l.match(/^\[(\d{2}:\d{2})\]\s*([^:]+):\s*(.+)$/);
-    if (m) return { ts: m[1], speaker: m[2].trim(), text: m[3].trim() };
-    return { ts: '', speaker: '', text: l.trim() };
-  });
-
-  // Assign colors per speaker
-  const speakers = [...new Set(parsed.map(p => p.speaker).filter(Boolean))];
-  const colors = ['var(--accent)', 'var(--green)', 'var(--yellow)', 'var(--cyan)', 'var(--red)'];
-  const colorMap = {};
-  speakers.forEach((s, i) => colorMap[s] = colors[i % colors.length]);
-
-  let rows = parsed.map(p =>
-    `<div class="t-line">` +
-    `<span class="t-ts">${escapeHtml(p.ts)}</span>` +
-    `<span class="t-spk" style="color:${colorMap[p.speaker] || 'var(--accent)'}">${escapeHtml(p.speaker)}</span>` +
-    `<span class="t-txt">${escapeHtml(p.text)}</span>` +
-    `</div>`
-  ).join('');
-
-  const id = 'tr-' + Math.random().toString(36).slice(2, 8);
-  return `<h4 style="color:var(--accent);margin:0.75rem 0 0.3rem">Transcript (${lines.length} segments)` +
-    `<button class="transcript-toggle" onclick="let el=document.getElementById('${id}');el.style.maxHeight=el.style.maxHeight==='none'?'70vh':'none';this.textContent=el.style.maxHeight==='none'?'collapse':'expand all'">expand all</button></h4>` +
-    `<div class="transcript-full" id="${id}">${rows}</div>`;
-}
-
-function renderMarkdown(md) {
-  // Simple markdown renderer.
-  //
-  // Escape FIRST. The input is model-generated text derived from recorded
-  // audio, so it is untrusted: without this, a transcript containing
-  // `<img src=x onerror=...>` executes when the summary is displayed.
-  // Escaping before the tag substitutions below is safe because the
-  // patterns only ever match characters that escaping leaves intact.
-  return escapeHtml(md)
-    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-    .replace(/^# (.+)$/gm, '<h1>$1</h1>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/^- (.+)$/gm, '<li>$1</li>')
-    .replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>')
-    .replace(/\n{2,}/g, '<br><br>')
-    .replace(/\n/g, '<br>')
-    .replace(/---/g, '<hr>');
-}
-
-// Settings
-async function loadSettings() {
-  try {
-    const r = await fetch('/api/config');
-    if (!r.ok) return;
-    const cfg = await r.json();
-
-    document.getElementById('cfgAddress').value = cfg.device?.address || '';
-    document.getElementById('cfgOutputDir').value = cfg.output?.directory || '~/Pocket Libre';
-
-    // Session key - show masked if set
-    const skField = document.getElementById('cfgSessionKey');
-    if (cfg.device?._session_key_set) skField.placeholder = cfg.device.session_key + ' (saved)';
-    else skField.value = cfg.device?.session_key || '';
-
-    // API keys - show masked if set
-    const akField = document.getElementById('cfgAnthropicKey');
-    if (cfg.api?._anthropic_key_set) akField.placeholder = cfg.api.anthropic_key + ' (saved)';
-    else akField.value = cfg.api?.anthropic_key || '';
-
-    const hfField = document.getElementById('cfgHfToken');
-    if (cfg.api?._hf_token_set) hfField.placeholder = cfg.api.hf_token + ' (saved)';
-    else hfField.value = cfg.api?.hf_token || '';
-
-    const llmCfg = cfg.llm || {};
-    const localNames = ['openai', 'openai-compatible', 'openai_compatible', 'ollama', 'lmstudio', 'lm-studio', 'llamacpp', 'llama.cpp', 'vllm', 'local'];
-    document.getElementById('cfgLlmProvider').value =
-      localNames.includes((llmCfg.provider || '').toLowerCase()) ? 'openai' : 'anthropic';
-    document.getElementById('cfgLlmBaseUrl').value = llmCfg.base_url || '';
-    document.getElementById('cfgLlmModel').value = llmCfg.model || '';
-    const lkField = document.getElementById('cfgLlmApiKey');
-    if (llmCfg._api_key_set) lkField.placeholder = llmCfg.api_key + ' (saved)';
-    else lkField.value = llmCfg.api_key || '';
-    updateLlmFields();
-
-    if (cfg.defaults?.whisper_model) document.getElementById('cfgWhisperModel').value = cfg.defaults.whisper_model;
-    if (cfg.defaults?.summary_style) document.getElementById('cfgSummaryStyle').value = cfg.defaults.summary_style;
-  } catch {}
-}
-
-function onLlmProviderChange() {
-  // A model or URL for one provider means nothing to the other.
-  document.getElementById('cfgLlmModel').value = '';
-  document.getElementById('cfgLlmBaseUrl').value = '';
-  updateLlmFields();
-}
-
-function updateLlmFields() {
-  const local = document.getElementById('cfgLlmProvider').value === 'openai';
-  document.getElementById('llmApiKeyGroup').style.display = local ? '' : 'none';
-  document.getElementById('cfgLlmBaseUrl').placeholder = local ? 'http://localhost:11434/v1' : 'Leave empty for api.anthropic.com';
-  document.getElementById('llmBaseUrlHint').textContent = local
-    ? "The server's OpenAI-compatible endpoint. Ollama's is http://localhost:11434/v1."
-    : 'Optional: a proxy or server that speaks the Anthropic Messages API.';
-  document.getElementById('cfgLlmModel').placeholder = local ? 'qwen3:14b' : 'claude-haiku-4-5';
-  document.getElementById('llmModelHint').textContent = local
-    ? 'Required. For Ollama, a name from "ollama list".'
-    : 'Leave empty for Claude Haiku.';
-}
-
-async function saveSettings() {
-  const config = {
-    device: {
-      address: document.getElementById('cfgAddress').value,
-    },
-    api: {},
-    llm: {
-      provider: document.getElementById('cfgLlmProvider').value,
-      base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
-      model: document.getElementById('cfgLlmModel').value.trim(),
-    },
-    output: {
-      directory: document.getElementById('cfgOutputDir').value,
-    },
-    defaults: {
-      whisper_model: document.getElementById('cfgWhisperModel').value,
-      summary_style: document.getElementById('cfgSummaryStyle').value,
-    },
-  };
-
-  const sk = document.getElementById('cfgSessionKey').value;
-  if (sk) config.device.session_key = sk;
-  const ak = document.getElementById('cfgAnthropicKey').value;
-  if (ak) config.api.anthropic_key = ak;
-  const hf = document.getElementById('cfgHfToken').value;
-  if (hf) config.api.hf_token = hf;
-  const lk = document.getElementById('cfgLlmApiKey').value;
-  if (lk) config.llm.api_key = lk;
-
-  try {
-    const r = await fetch('/api/config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config),
-    });
-    if (r.ok) toast('Settings saved!', 'success');
-    else toast('Failed to save', 'error');
-  } catch (e) {
-    toast('Error: ' + e.message, 'error');
-  }
-}
-
-async function testConnection() {
-  toast('Testing connection...', 'info');
-  try {
-    const r = await fetch('/api/device/status');
-    if (r.ok) {
-      const d = await r.json();
-      toast(`Connected! Battery: ${d.battery}%`, 'success');
-    } else {
-      const err = await r.json();
-      toast(err.detail || 'Connection failed', 'error');
-    }
-  } catch (e) {
-    toast('Connection failed: ' + e.message, 'error');
-  }
-}
-
-async function scanForDevice() {
-  const btn = document.getElementById('scanBtn');
-  const results = document.getElementById('scanResults');
-  btn.disabled = true;
-  btn.textContent = 'Scanning...';
-  results.innerHTML = '<span class="spinner"></span>';
-
-  try {
-    const r = await fetch('/api/scan');
-    const devices = await r.json();
-    if (devices.length === 0) {
-      results.innerHTML = '<span style="color:var(--dim)">No Pocket devices found. Make sure it\'s awake (press button).</span>';
-    } else {
-      let html = '';
-      for (const d of devices) {
-        // Device-advertised values go in a data attribute and are read back
-        // via the DOM, so nothing is interpolated into an executable context.
-        html += `<div style="padding:0.3rem 0">
-          <button class="btn js-pick-device" data-address="${escapeHtml(d.address)}">
-            ${escapeHtml(d.name)} ${d.rssi ? `(${escapeHtml(d.rssi)} dBm)` : ''}
-          </button>
-          <span style="color:var(--dim);font-size:0.8rem;margin-left:0.5rem">${escapeHtml(d.address)}</span>
-        </div>`;
-      }
-      results.innerHTML = html;
-      results.querySelectorAll('.js-pick-device').forEach(b => {
-        b.addEventListener('click', () => {
-          document.getElementById('cfgAddress').value = b.dataset.address;
-          results.innerHTML = '';
-        });
-      });
-    }
-  } catch (e) {
-    results.innerHTML = `<span style="color:var(--red)">${escapeHtml(e.message)}</span>`;
-  }
-  btn.disabled = false;
-  btn.textContent = 'Scan';
-}
-
-// Init
-loadSettings().then(() => {
-  // First-run: if no device address, show settings with welcome
-  const addr = document.getElementById('cfgAddress').value;
-  if (!addr) {
-    switchTab('settings');
-    toast('Welcome! Set up your device to get started.', 'info');
-  } else {
-    // Auto-connect on load
-    refreshStatus();
-  }
-});
-fetchLocalRecordings();
-</script>
+<aside class="activity" id="activity" aria-live="polite" hidden>
+  <header><b id="activityTitle"></b><button class="icon-btn" data-act="close-activity" aria-label="Hide progress"><svg><use href="#i-close"/></svg></button></header>
+  <div class="bar"><i id="activityBar"></i></div>
+  <ul id="stepList"></ul>
+</aside>
+<div class="toasts" id="toasts" role="status"></div>
+<audio id="audio" preload="metadata"></audio>
+<script src="/static/app.js"></script>
 </body>
 </html>

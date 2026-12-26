@@ -46,6 +46,20 @@ downloading Whisper models. BLE and HTTP are stubbed out. If you add a feature
 that needs hardware, factor the logic so the hardware call is an injectable
 seam — `watch_loop` in `src/pocket_libre/watch.py` is the pattern to copy.
 
+## Working on the web interface
+
+```bash
+python scripts/demo.py      # http://127.0.0.1:8266
+```
+
+This runs the real interface with sample recordings and a pretend Pocket, so you
+can try syncing, search and chat without the hardware. It needs ffmpeg, and never
+touches your own config or recordings. There is no build step: edit the files in
+`src/pocket_libre/web/static/` and reload.
+
+Two rules for the page. It loads nothing from another host, and any text from a
+transcript, a model or the device goes through `escapeHtml` before `innerHTML`.
+
 ## Linting
 
 ```bash
@@ -81,7 +95,8 @@ src/pocket_libre/
   wifi.py        WiFi transfer: AP session, socket protocol, port sweep
   hostwifi.py    Moving this machine's WiFi onto the device AP and back
   web/app.py     FastAPI backend
-  web/static/    Single-page frontend
+  web/static/    Single-page frontend: plain HTML, CSS and JavaScript
+scripts/demo.py  The web interface with sample data, no device needed
 ```
 
 ## Security
