@@ -419,3 +419,172 @@ def test_recording_handles_zero_duration():
     rec = Recording("2026-09-03", "20260903145856", 0)
     assert rec.estimated_bytes == 0
     assert "0m00s" in str(rec)
+
+
+@pytest.mark.parametrize("result", [0, 1, "missing", "timeout"])
+async def test_bluez_le_connect_on_scanned_adapter(monkeypatch, result):
+    from pocket_libre import commands
+
+    address = "AA:BB:CC:DD:EE:FF"
+    path = "/org/bluez/hci2/dev_AA_BB_CC_DD_EE_FF"
+    calls = []
+
+    class Process:
+        returncode = None
+
+        async def wait(self):
+            if self.returncode is None:
+                if result == "timeout":
+                    raise asyncio.TimeoutError
+                self.returncode = result
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    async def spawn(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "busctl" and result == "missing":
+            raise FileNotFoundError
+        return Process()
+
+    monkeypatch.setattr(commands.sys, "platform", "linux")
+    monkeypatch.setattr(commands, "_PREFERRED_BEARER_ADDRESSES", set())
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    for _ in range(2):
+        await commands._prepare_le_connection(address, {"path": path, "props": {}})
+    direct = [args for args in calls if args[0] == "busctl"]
+    assert len(direct) == 2
+    assert direct[0][-3:] == (path, "org.bluez.Bearer.LE1", "Connect")
+    assert sum(args[0] == "bluetoothctl" for args in calls) == (0 if result == 0 else 2)
+
+
+@pytest.mark.parametrize(("platform", "details", "expected"), [
+    ("darwin", None, []),
+    ("win32", {}, []),
+    ("linux", None, ["bluetoothctl"]),
+    ("linux", {"path": "/org/bluez/hci1/dev_A", "props": {"PreferredBearer": "le"}},
+     ["bluetoothctl"]),
+])
+async def test_bluez_connection_fallback(monkeypatch, platform, details, expected):
+    from pocket_libre import commands
+
+    calls = []
+
+    async def run(command, *args, **kwargs):
+        calls.append(command)
+        return True
+
+    monkeypatch.setattr(commands.sys, "platform", platform)
+    monkeypatch.setattr(commands, "_PREFERRED_BEARER_ADDRESSES", set())
+    monkeypatch.setattr(commands, "_bluez_command", run)
+    await commands._prepare_le_connection("AA:BB:CC:DD:EE:FF", details)
+    assert calls == expected
+
+
+@pytest.mark.parametrize("timeout", [20.0, 1.5])
+async def test_bluez_helpers_share_bounded_budget(monkeypatch, timeout):
+    from types import SimpleNamespace
+
+    from pocket_libre import commands
+
+    elapsed = 0.0
+    waits = []
+
+    async def run(*args, timeout):
+        nonlocal elapsed
+        waits.append((args[0], timeout))
+        elapsed += timeout
+        return False
+
+    monkeypatch.setattr(commands.sys, "platform", "linux")
+    monkeypatch.setattr(commands, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(commands, "_PREFERRED_BEARER_ADDRESSES", set())
+    monkeypatch.setattr(commands, "_bluez_command", run)
+    path = "/org/bluez/hci2/dev_AA_BB_CC_DD_EE_FF"
+    await commands._prepare_le_connection(
+        "AA:BB:CC:DD:EE:FF", {"path": path, "props": {}}, timeout
+    )
+    assert [name for name, _ in waits] == ["busctl", "bluetoothctl"]
+    assert sum(wait for _, wait in waits) == pytest.approx(min(6.0, timeout))
+
+
+@pytest.mark.parametrize("failure", ["connect", "subscribe", "auth", "dropped"])
+async def test_preconnected_link_cleanup(monkeypatch, failure):
+    from types import SimpleNamespace
+
+    from bleak import BleakScanner
+
+    from pocket_libre import commands
+
+    path = "/org/bluez/hci2/dev_AA_BB_CC_DD_EE_FF"
+    calls = []
+
+    async def find(*args, **kwargs):
+        return SimpleNamespace(details={"path": path, "props": {}})
+
+    async def run(*args, **kwargs):
+        calls.append(args[-1])
+        return True
+
+    class Client:
+        is_connected = False
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def connect(self):
+            if failure == "connect":
+                raise RuntimeError("could not adopt connection")
+            self.is_connected = True
+
+        async def start_notify(self, *args):
+            if failure == "subscribe":
+                raise RuntimeError("could not subscribe")
+
+        async def stop_notify(self, *args):
+            pass
+
+        async def disconnect(self):
+            calls.append("Bleak disconnect")
+            self.is_connected = False
+
+    async def no_sleep(*args):
+        pass
+
+    monkeypatch.setattr(commands.sys, "platform", "linux")
+    monkeypatch.setattr(BleakScanner, "find_device_by_address", find)
+    monkeypatch.setattr(commands, "BleakClient", Client)
+    monkeypatch.setattr(commands, "_bluez_command", run)
+    monkeypatch.setattr(commands.asyncio, "sleep", no_sleep)
+    commander = PocketCommander("AA:BB:CC:DD:EE:FF")
+    if failure in ("connect", "subscribe"):
+        with pytest.raises(RuntimeError, match="could not"):
+            async with commander:
+                pytest.fail("enter should have failed")
+    else:
+        async def rejected(*args):
+            if failure == "dropped":
+                commander.client.is_connected = False
+            return ["MCU&SK&ERR"]
+
+        monkeypatch.setattr(commander, "_send", rejected)
+        async with commander:
+            assert not await commander.authenticate("MOCKONLY00000000")
+    assert calls == ["Connect", "Disconnect" if failure in ("connect", "dropped")
+                     else "Bleak disconnect"]
+    assert commander._preconnected_path is None
+
+
+async def test_existing_link_does_not_preconnect(monkeypatch):
+    from pocket_libre import commands
+
+    async def run(*args, **kwargs):
+        pytest.fail("existing connection should be adopted by Bleak")
+
+    monkeypatch.setattr(commands.sys, "platform", "linux")
+    monkeypatch.setattr(commands, "_bluez_command", run)
+    assert await commands._prepare_le_connection(
+        "AA:BB:CC:DD:EE:FF",
+        {"path": "/org/bluez/hci2/dev_A", "props": {"Connected": True}},
+    ) is None

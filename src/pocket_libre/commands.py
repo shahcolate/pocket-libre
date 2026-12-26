@@ -296,7 +296,8 @@ def is_valid_session_key(key: str) -> bool:
 _PREFERRED_BEARER_ADDRESSES: set[str] = set()
 
 
-async def _prefer_le_bearer(address: str) -> None:
+async def _prefer_le_bearer(address: str, *, retry: bool = False,
+                            timeout: float = 6) -> None:
     """Tell BlueZ to use its LE bearer instead of trying BR/EDR first.
 
     BlueZ's generic ``Device1.Connect`` call can choose the Classic Bluetooth
@@ -307,35 +308,79 @@ async def _prefer_le_bearer(address: str) -> None:
 
     This is deliberately best effort: the command is Linux/BlueZ-specific and
     older BlueZ versions may not expose the preference. BlueZ keeps the
-    preference, so only attempt it once per address in this process.
+    preference, so only attempt it once per address in this process unless
+    the current scan showed that the preference property is absent.
     """
     if sys.platform != "linux":
         return
-    if address in _PREFERRED_BEARER_ADDRESSES:
+    if not retry and address in _PREFERRED_BEARER_ADDRESSES:
         return
     _PREFERRED_BEARER_ADDRESSES.add(address)
 
+    await _bluez_command("bluetoothctl", "--timeout", "5", "bearer", address, "le", timeout=timeout)
+
+
+async def _bluez_command(*args: str, timeout: float) -> bool:
+    """Run an optional BlueZ helper without blocking the event loop."""
     process = None
     try:
         process = await asyncio.create_subprocess_exec(
-            "bluetoothctl",
-            "--timeout",
-            "5",
-            "bearer",
-            address,
-            "le",
+            *args,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await asyncio.wait_for(process.wait(), timeout=6.0)
+        return await asyncio.wait_for(process.wait(), timeout=timeout) == 0
     except (OSError, asyncio.TimeoutError):
-        # Bleak can still connect when bluetoothctl is unavailable or the
-        # running BlueZ version does not support PreferredBearer.
-        pass
+        return False
     finally:
         if process is not None and process.returncode is None:
             process.kill()
             await process.wait()
+
+
+async def _prepare_le_connection(address: str, details: object,
+                                 timeout: float = 20.0) -> str | None:
+    """Try the scanned LE bearer, returning its path when preconnected.
+
+    The optional helpers share at most six seconds before Bleak starts. Give
+    the direct call at most four so a failed attempt leaves time for fallback.
+    """
+    if sys.platform != "linux" or timeout <= 0:
+        return None
+    budget = min(6.0, timeout)
+    deadline = time.monotonic() + budget
+    retry = False
+    # On BlueZ 5.88 bluetoothctl bearer can exit 0 despite UnknownProperty.
+    # Connect the LE bearer directly and let Bleak adopt the connection.
+    # Unlike a preference, a connection must be made again after disconnect.
+    if isinstance(details, dict):
+        path = details.get("path")
+        props = details.get("props") or {}
+        if (isinstance(path, str) and path.startswith("/org/bluez/")
+                and "PreferredBearer" not in props):
+            if props.get("Connected"):
+                # Let Bleak adopt an existing connection as usual.
+                return None
+            retry = True
+            if await _bluez_command(
+                "busctl", "--system", "--timeout=4", "call", "org.bluez",
+                path, "org.bluez.Bearer.LE1", "Connect", timeout=budget * 2 / 3,
+            ):
+                return path
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        # A missing preference is evidence that a cached attempt is not
+        # sufficient. Try again on this connection, even if it once exited 0.
+        await _prefer_le_bearer(address, retry=retry, timeout=remaining)
+    return None
+
+
+async def _disconnect_le_bearer(path: str) -> None:
+    """Best-effort cleanup for a bearer we connected before Bleak adopted it."""
+    await _bluez_command(
+        "busctl", "--system", "--timeout=3", "call", "org.bluez",
+        path, "org.bluez.Bearer.LE1", "Disconnect", timeout=4,
+    )
 
 
 class PocketCommander:
@@ -345,6 +390,7 @@ class PocketCommander:
         self.address = address
         self.timeout = timeout
         self.client: BleakClient | None = None
+        self._preconnected_path: str | None = None
         self._responses: list[str] = []
         self._response_event = asyncio.Event()
         self._audio_data = bytearray()
@@ -402,26 +448,49 @@ class PocketCommander:
                 f"Device {self.address} not found. "
                 "Make sure it's awake (press the button) and nearby."
             )
-        await _prefer_le_bearer(self.address)
-        self._disconnected = False
-        self.client = BleakClient(
-            device,
-            timeout=self.timeout,
-            disconnected_callback=self._on_disconnect,
+        self._preconnected_path = await _prepare_le_connection(
+            self.address, device.details, self.timeout
         )
-        await self.client.connect()
+        self._disconnected = False
+        self.client = None
+        try:
+            self.client = BleakClient(
+                device,
+                timeout=self.timeout,
+                disconnected_callback=self._on_disconnect,
+            )
+            await self.client.connect()
 
-        # Subscribe to command responses
-        await self._subscribe(CMD_NOTIFY_CHAR, self._on_response)
-        return self
-
-    async def __aexit__(self, *args):
-        if self.client and self.client.is_connected:
+            # Subscribe to command responses
+            await self._subscribe(CMD_NOTIFY_CHAR, self._on_response)
+        except BaseException:
+            # An exception in __aenter__ never invokes __aexit__. Preserve
+            # the original failure while cleaning up the link we opened.
             try:
-                await self.client.stop_notify(CMD_NOTIFY_CHAR)
+                await self._close_connection()
             except Exception:
                 pass
-            await self.client.disconnect()
+            raise
+        return self
+
+    async def _close_connection(self):
+        path, self._preconnected_path = self._preconnected_path, None
+        try:
+            if self.client and self.client.is_connected:
+                try:
+                    await self.client.stop_notify(CMD_NOTIFY_CHAR)
+                except Exception:
+                    pass
+                await self.client.disconnect()
+                path = None
+        finally:
+            if path is not None:
+                # Bleak may not regard the link as connected if adopting it
+                # failed; BlueZ still knows the bearer we opened.
+                await _disconnect_le_bearer(path)
+
+    async def __aexit__(self, *args):
+        await self._close_connection()
 
     def _on_disconnect(self, client: BleakClient):
         self._disconnected = True
