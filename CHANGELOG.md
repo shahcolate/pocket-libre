@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Offline PKT01 firmware transfer rehearsals and [protocol notes](tools/firmware/README.md) for main 0.7 and Wi-Fi V3.
+
 ### Fixed
 
 - **`delete --downloaded` kept recordings downloaded with the web UI.** The
