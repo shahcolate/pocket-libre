@@ -67,6 +67,13 @@ def test_recording_detail_stops_click_propagation():
     assert 'onclick="event.stopPropagation()"' in html
 
 
+def test_progress_done_state_clears_active_spinners():
+    static_html = Path(webapp.__file__).parent / "static" / "index.html"
+    html = static_html.read_text(encoding="utf-8")
+    assert "state === 'active' || state === 'done'" in html
+    assert "l.querySelector('.spinner')?.remove()" in html
+
+
 # ── Path traversal ──────────────────────────────
 
 # Starlette percent-decodes path parameters *after* routing, so "%2e%2e"
