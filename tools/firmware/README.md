@@ -1,5 +1,10 @@
 # PKT01 firmware transfer rehearsals
 
+These are unsupported research utilities, pinned to four specific vendor
+firmware builds (main 0.7 and 1.8.5, Wi-Fi V3 and V11). They require complete
+firmware packages supplied by the researcher; the project does not distribute
+vendor firmware.
+
 These tools run two stock receiver routines in memory. They never open a
 Bluetooth connection, join a network or write to the recorder. **A successful
 rehearsal cannot tell you that an update is safe to install.** No recovery
@@ -27,9 +32,10 @@ uv run tools/firmware/rehearse.py wifi /path/to/Pocket_WIFI_OTA_V3.bin /path/to/
 
 The first run of uv may download Python and the Unicorn CPU emulator.
 Use `uv run --offline` with those dependencies cached. No Pocket credentials
-are needed. Both SHA-256 hashes must match [the recorded releases](rehearse.py)
-before any firmware runs. The emulator uses addresses specific to those exact
-builds. Stop on a mismatch. The hashes identify files and cannot establish
+are needed. The input size is capped at 1,000,000 bytes per package; larger
+files are rejected without running them. Both complete-file SHA-256 hashes
+must match [the recorded releases](rehearse.py) before any firmware runs.
+The emulator uses addresses specific to those exact builds. Stop on a mismatch. The hashes identify files and cannot establish
 a device's compatibility or replace signature verification.
 
 ## What to expect

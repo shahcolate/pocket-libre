@@ -9,6 +9,7 @@ pyannote.audio requires:
   Accept terms at: https://huggingface.co/pyannote/speaker-diarization-3.1
 """
 
+import inspect
 from dataclasses import dataclass
 
 from rich.console import Console
@@ -16,6 +17,30 @@ from rich.console import Console
 from pocket_libre.llm import as_llm, extract_json
 
 console = Console()
+
+# The model the 3.x stack is pinned to. 4.x renamed this to
+# "pyannote/speaker-diarization-community-1", which carries its own
+# HuggingFace conditions, so switching is a deliberate change and not
+# something to fall back to.
+PYANNOTE_MODEL = "pyannote/speaker-diarization-3.1"
+
+
+def _auth_kwarg(from_pretrained) -> str:
+    """Name of the HuggingFace token argument on Pipeline.from_pretrained.
+
+    pyannote.audio 3.x takes ``use_auth_token=``; 4.x renamed it to
+    ``token=`` and passing the old name raises TypeError (issue #57).
+    The extra pins 3.x, but a hand-installed 4.x should still work.
+    """
+    try:
+        params = inspect.signature(from_pretrained).parameters
+    except (TypeError, ValueError):
+        return "use_auth_token"
+    if "use_auth_token" in params:
+        return "use_auth_token"
+    if "token" in params:
+        return "token"
+    return "use_auth_token"
 
 
 @dataclass
@@ -38,10 +63,23 @@ def diarize_pyannote(audio_path: str, hf_token: str) -> list[SpeakerSegment]:
         return []
 
     console.print("[dim]Loading pyannote speaker diarization model...[/dim]")
-    pipeline = Pipeline.from_pretrained(
-        "pyannote/speaker-diarization-3.1",
-        use_auth_token=hf_token,
-    )
+    try:
+        pipeline = Pipeline.from_pretrained(
+            PYANNOTE_MODEL,
+            **{_auth_kwarg(Pipeline.from_pretrained): hf_token},
+        )
+    except Exception as e:
+        # A mismatched pyannote/torch/torchaudio combination fails here rather
+        # than at import time. Say which knobs matter instead of a bare stack
+        # trace, and let the caller fall back (see issue #57).
+        console.print(
+            f"[red]Could not load the pyannote model:[/red] {e}\n"
+            "[dim]This is usually a version mismatch. The tested combination is "
+            "pyannote.audio 3.x with torch/torchaudio <2.6 and huggingface_hub <1.0:\n"
+            '  pip install -e ".[diarize]"\n'
+            "See https://github.com/shahcolate/pocket-libre/issues/57[/dim]"
+        )
+        return []
 
     console.print("[dim]Running diarization...[/dim]")
     diarization = pipeline(audio_path)

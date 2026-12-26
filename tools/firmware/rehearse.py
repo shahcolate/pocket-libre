@@ -6,6 +6,7 @@
 
 import argparse
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 # Each receiver contains hooks for one specific build. Never run them on
@@ -22,12 +23,32 @@ RELEASES = {
 }
 
 
+# Bound memory use, but never accept a matching prefix of a larger file.
+# All four supported vendor packages fit within this limit.
+MAX_PACKAGE_BYTES = 1_000_000
+
+
 def checked(path, version, expected):
     with path.open("rb") as stream:
-        data = stream.read(1_000_000)
+        data = stream.read(MAX_PACKAGE_BYTES + 1)
+    if len(data) > MAX_PACKAGE_BYTES:
+        raise ValueError(f"Stock {version} package exceeds {MAX_PACKAGE_BYTES:,} bytes")
     if sha256(data).hexdigest() != expected:
         raise ValueError(f"Expected stock {version} package (SHA-256 {expected})")
     return data
+
+
+def load_runner(component):
+    # Resolve the receiver beside this script, independent of cwd,
+    # invocation mode or modules already imported by the caller.
+    name = f"{component}_receiver"
+    module_path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = spec_from_file_location(name, module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load receiver module {module_path}")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.run
 
 
 def main():
@@ -43,10 +64,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
-    if args.component == "main":
-        from main_receiver import run
-    else:
-        from wifi_receiver import run
+    run = load_runner(args.component)
 
     print(f"Offline only. Simulating {source[0]} to {target[0]}.")
     run(receiver, update)

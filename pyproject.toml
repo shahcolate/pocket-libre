@@ -43,8 +43,24 @@ dependencies = [
 
 [project.optional-dependencies]
 diarize = [
-    "pyannote.audio>=3.1.0",
-    "torch>=2.0.0",
+    # These upper bounds are not caution, they are the versions that work.
+    # Without them pip resolves a combination that installs cleanly and then
+    # fails at runtime; see issue #57 for each traceback.
+    #
+    # pyannote.audio 4.x renamed from_pretrained's use_auth_token= to token=
+    # and moved audio I/O to torchcodec, which on Windows needs FFmpeg
+    # full-shared DLLs (avcodec-*.dll) on PATH. diarize.py accepts either
+    # kwarg spelling, so a hand-installed 4.x works, but 3.x is what's tested.
+    "pyannote.audio>=3.1,<4.0",
+    # torch 2.6 flipped torch.load to weights_only=True, which rejects the
+    # speaker-diarization-3.1 checkpoints ("Unsupported global: TorchVersion").
+    "torch>=2.0,<2.6",
+    # torchaudio 2.9 removed torchaudio.AudioMetaData, which pyannote 3.x
+    # imports at module scope. Keep it in lockstep with torch.
+    "torchaudio>=2.0,<2.6",
+    # huggingface_hub 1.0 removed use_auth_token from hf_hub_download(),
+    # which pyannote 3.x calls when fetching the model.
+    "huggingface_hub<1.0",
 ]
 dev = [
     "ruff>=0.14.0",

@@ -20,6 +20,7 @@ they pin the client to the behaviour that was measured.
 import asyncio
 import socket
 import struct
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +37,7 @@ from pocket_libre.protocol import (
 )
 from pocket_libre.wifi import (
     AccessPointError,
+    ConnectionDroppedError,
     TransferResult,
     WifiSession,
     WifiTransferError,
@@ -511,7 +513,8 @@ def _flat(result) -> str:
 
 
 def run_wifi_transfer(monkeypatch, tmp_path, second_download_fails=None,
-                      firmware="1.8.0", args=(), sessions=None, fetched=None):
+                      firmware="1.8.0", args=(), sessions=None, fetched=None,
+                      size=3):
     """Run the command over three recordings; the second download fails."""
     from click.testing import CliRunner
 
@@ -538,7 +541,7 @@ def run_wifi_transfer(monkeypatch, tmp_path, second_download_fails=None,
                 second_download_fails(self.cmd)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"mp3")
-            return TransferResult(path, 3, 1.0, True)
+            return TransferResult(path, size, 1.0, True)
 
     monkeypatch.setattr(cli_module, "load_config", lambda: {})
     monkeypatch.setattr(StubCommander, "firmware", firmware)
@@ -757,6 +760,55 @@ async def test_receive_file_keeps_a_complete_file_reset_before_the_marker(tmp_pa
     assert (tmp_path / "f.mp3").read_bytes() == body
 
 
+def _reset_behind(data: bytes) -> asyncio.StreamReader:
+    """A real StreamReader holding `data` with a reset stored behind it.
+
+    This is the ordering CPython produces when the device sends the last of
+    the file and then resets the connection: feed_data() fills the buffer,
+    the reset records an exception, and read() raises it before handing back
+    the bytes that arrived first (issue #16).
+    """
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.set_exception(ConnectionResetError(104, "Connection reset by peer"))
+    return reader
+
+
+@pytest.mark.asyncio
+async def test_receive_file_keeps_a_file_buffered_behind_a_reset(tmp_path):
+    body = mp3(5000)
+    # No marker: the reset landed right after the last data byte.
+    assert await receive_file(_reset_behind(body), len(body), tmp_path / "f.mp3") is False
+    assert (tmp_path / "f.mp3").read_bytes() == body
+
+
+@pytest.mark.asyncio
+async def test_receive_file_recovers_the_marker_from_behind_a_reset(tmp_path):
+    body = mp3(5000)
+    reader = _reset_behind(body + END_MARKER)
+    assert await receive_file(reader, len(body), tmp_path / "f.mp3") is True
+    assert (tmp_path / "f.mp3").read_bytes() == body
+
+
+@pytest.mark.asyncio
+async def test_receive_file_still_fails_when_the_buffer_is_short(tmp_path):
+    # Draining the buffer must not turn an incomplete transfer into a success.
+    # 100 bytes did arrive, so this is "part way through" and not retryable —
+    # before the buffer was drained it looked like "no data at all".
+    with pytest.raises(WifiTransferError, match="connection lost at 100 of 5,000"):
+        await receive_file(_reset_behind(mp3(100)), 5000, tmp_path / "f.mp3")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_receive_file_still_reports_a_reset_before_any_data_as_retryable(tmp_path):
+    # The firmware 1.7 case: accepted, then reset with nothing sent. Draining
+    # an empty buffer must leave this classified as retryable.
+    with pytest.raises(ConnectionDroppedError, match="connection lost at 0 of 5,000"):
+        await receive_file(_reset_behind(b""), 5000, tmp_path / "f.mp3")
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.asyncio
 async def test_receive_file_turns_a_local_write_error_into_a_transfer_error(tmp_path):
     (tmp_path / "taken").write_text("a file, not a directory")
@@ -827,3 +879,224 @@ def test_wifi_transfer_records_the_size_of_each_download(monkeypatch, tmp_path):
     book = json.loads((copies[0].parent / DOWNLOADS_FILE).read_text())
     # The stub device lists every recording with duration 0 and sends 3 bytes.
     assert book == {p.name: {"size": 3, "duration_s": 0} for p in copies}
+
+
+def test_wifi_transfer_keeps_a_zero_byte_transfer_unverified(monkeypatch, tmp_path):
+    """A transfer the device announced as 0 bytes was checked against nothing,
+    so recording it would let `delete` treat the empty file as a copy (#32)."""
+    import json
+
+    from pocket_libre.commands import DOWNLOADS_FILE, needs_download
+
+    result = run_wifi_transfer(monkeypatch, tmp_path, size=0)
+    assert result.exit_code == 0, result.output
+    copies = list(tmp_path.glob("*/*.mp3"))
+    assert copies
+    book = json.loads((copies[0].parent / DOWNLOADS_FILE).read_text())
+    assert book == {p.name: {"verified": False} for p in copies}
+    assert all(needs_download(p) for p in copies)  # fetched again next run
+
+
+def test_wifi_transfer_of_one_recording_writes_no_manifest(monkeypatch, tmp_path):
+    """A single --output goes wherever the user asked, and `delete` only reads
+    records under <output dir>/<date>/, so recording there is misleading (#32)."""
+    from pocket_libre.commands import DOWNLOADS_FILE
+
+    out = tmp_path / "elsewhere" / "one.mp3"
+    result = run_wifi_transfer(monkeypatch, tmp_path, args=(
+        "--date", "2026-10-03", "--timestamp", "20261003142550",
+        "--output", str(out),
+    ))
+    assert result.exit_code == 0, result.output
+    assert out.exists()
+    assert not (out.parent / DOWNLOADS_FILE).exists()
+    assert list(tmp_path.rglob(DOWNLOADS_FILE)) == []
+
+
+# ── macOS: networksetup (issue #17) ─────────────
+
+
+HARDWARE_PORTS = """Hardware Port: Ethernet
+Device: en3
+Ethernet Address: 00:11:22:33:44:55
+
+Hardware Port: Thunderbolt Bridge
+Device: bridge0
+Ethernet Address: 66:77:88:99:aa:bb
+
+Hardware Port: Wi-Fi
+Device: en1
+Ethernet Address: cc:dd:ee:ff:00:11
+
+VLAN Configurations
+"""
+
+
+def test_the_wifi_device_is_found_and_is_not_assumed_to_be_en0():
+    from pocket_libre.hostwifi import parse_hardware_ports, wifi_device
+
+    assert wifi_device(HARDWARE_PORTS) == "en1"
+    assert {p["port"] for p in parse_hardware_ports(HARDWARE_PORTS)} == {
+        "Ethernet", "Thunderbolt Bridge", "Wi-Fi"}
+
+
+def test_an_older_mac_calls_the_port_airport():
+    from pocket_libre.hostwifi import wifi_device
+
+    assert wifi_device("Hardware Port: AirPort\nDevice: en0\n") == "en0"
+    assert wifi_device("Hardware Port: Ethernet\nDevice: en0\n") is None
+
+
+def test_the_current_network_is_read_or_absent():
+    from pocket_libre.hostwifi import parse_current_network
+
+    assert parse_current_network("Current Wi-Fi Network: Home Net\n") == "Home Net"
+    assert parse_current_network("You are not associated with an AirPort network.\n") is None
+
+
+def _mac_backend(monkeypatch, calls, results, on_ap=None):
+    """A macOS backend whose `networksetup` calls are recorded and answered
+    from `results` (keyed by the subcommand), and whose view of the subnet is
+    `on_ap` (a list consumed per check, or None for never joined)."""
+    from pocket_libre import hostwifi
+
+    async def fake_run(*args, timeout=30.0):
+        calls.append(args)
+        return results.get(args[1], hostwifi.Result(0, "", ""))
+
+    monkeypatch.setattr(hostwifi, "run", fake_run)
+    monkeypatch.setattr(hostwifi.asyncio, "sleep", _no_sleep)
+    host = hostwifi.Networksetup("192.168.4.1", None, lambda kind, text: None)
+    states = list(on_ap or [])
+    monkeypatch.setattr(host, "on_ap", lambda: states.pop(0) if states else None)
+    return host
+
+
+async def _no_sleep(seconds):
+    return None
+
+
+@pytest.mark.asyncio
+async def test_setup_finds_the_interface_and_remembers_the_network(monkeypatch):
+    from pocket_libre.hostwifi import Result
+
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {
+        "-listallhardwareports": Result(0, HARDWARE_PORTS, ""),
+        "-getairportnetwork": Result(0, "Current Wi-Fi Network: Home Net\n", ""),
+    })
+    await host.setup()
+
+    assert host.iface == "en1"
+    assert host.original == "Home Net"
+    assert ("networksetup", "-getairportnetwork", "en1") in calls
+
+
+@pytest.mark.asyncio
+async def test_setup_explains_itself_when_there_is_no_wifi_port(monkeypatch):
+    from pocket_libre.hostwifi import HostWifiError, Result
+
+    host = _mac_backend(monkeypatch, [], {
+        "-listallhardwareports": Result(0, "Hardware Port: Ethernet\nDevice: en3\n", ""),
+    })
+    with pytest.raises(HostWifiError, match="No Wi-Fi interface"):
+        await host.setup()
+
+
+@pytest.mark.asyncio
+async def test_joining_issues_setairportnetwork_once(monkeypatch):
+    """Re-issuing the join while the AP was starting broke transfers in the
+    field, so one success must not be followed by another attempt."""
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {}, on_ap=[None, "192.168.4.2"])
+    host.iface, host.password = "en1", "secret12"
+
+    assert await host.join("PKT01_AP", time.monotonic() + 30) is True
+    joins = [c for c in calls if c[1] == "-setairportnetwork"]
+    assert joins == [("networksetup", "-setairportnetwork", "en1", "PKT01_AP", "secret12")]
+
+
+@pytest.mark.asyncio
+async def test_joining_does_not_run_the_command_when_already_on_the_subnet(monkeypatch):
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {}, on_ap=["192.168.4.2"])
+    host.iface, host.password = "en1", "secret12"
+
+    assert await host.join("PKT01_AP", time.monotonic() + 30) is True
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_join_waits_before_trying_again(monkeypatch):
+    """A retry is allowed, but not every few seconds: that is what made the
+    1.7 transfers fail."""
+    from pocket_libre import hostwifi
+    from pocket_libre.hostwifi import Result
+
+    calls, slept = [], []
+    host = _mac_backend(monkeypatch, calls, {
+        "-setairportnetwork": Result(1, "", "Could not find network PKT01_AP."),
+    })
+    host.iface, host.password = "en1", "secret12"
+    # Shortened so the test doesn't wait out a real pause; that the pause is
+    # long in production is asserted separately below.
+    host.REJOIN_PAUSE = 0.01
+
+    async def record_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(hostwifi.asyncio, "sleep", record_sleep)
+
+    assert await host.join("PKT01_AP", time.monotonic() + 0.08) is False
+    assert len([c for c in calls if c[1] == "-setairportnetwork"]) >= 2
+    assert slept == [host.REJOIN_PAUSE] * len(slept), slept
+    # The field report's rule: not "every few seconds".
+    assert hostwifi.Networksetup.REJOIN_PAUSE >= 5.0
+
+
+@pytest.mark.asyncio
+async def test_leaving_runs_nothing(monkeypatch):
+    """The AP going down drops this machine; recent macOS has no unprivileged
+    disconnect."""
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {})
+    host.iface = "en1"
+    await host.leave()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_restore_rejoins_by_name_and_tolerates_error_3900(monkeypatch):
+    """The 1.7 run saw -3900 here and macOS rejoined by itself anyway."""
+    from pocket_libre.hostwifi import Result
+
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {
+        "-setairportnetwork": Result(1, "", "Error: -3900"),
+    })
+    host.iface, host.original = "en1", "Home Net"
+
+    await host.restore()  # must not raise
+    assert ("networksetup", "-setairportnetwork", "en1", "Home Net") in calls
+
+
+@pytest.mark.asyncio
+async def test_restore_does_nothing_when_nothing_was_joined(monkeypatch):
+    calls = []
+    host = _mac_backend(monkeypatch, calls, {})
+    host.iface, host.original = "en1", None
+    await host.restore()
+    assert calls == []
+
+
+def test_macos_picks_the_networksetup_backend(monkeypatch):
+    from pocket_libre import hostwifi
+
+    monkeypatch.setattr(hostwifi, "IS_WINDOWS", False)
+    monkeypatch.setattr(hostwifi, "IS_MACOS", True)
+    monkeypatch.setattr(hostwifi.sys, "platform", "darwin")
+    chosen = hostwifi.backend("auto", "192.168.4.1", None, lambda *a: None)
+    assert isinstance(chosen, hostwifi.Networksetup)
+    # manual stays available everywhere
+    assert isinstance(hostwifi.backend("manual", "192.168.4.1", None, lambda *a: None),
+                      hostwifi.Manual)
