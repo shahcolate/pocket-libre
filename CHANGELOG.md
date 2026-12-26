@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The Library recording detail stayed open while using its chat input.**
+  Clicks inside an expanded recording detail no longer bubble to the library
+  card and collapse the detail
+  ([#53](https://github.com/shahcolate/pocket-libre/issues/53), fixed in
+  [#54](https://github.com/shahcolate/pocket-libre/pull/54)).
 - **`delete --downloaded` kept recordings downloaded with the web UI.** The
   web UI's download, process and sync saved the file without the record of a
   checked download that `delete` relies on. They now save it the way the
