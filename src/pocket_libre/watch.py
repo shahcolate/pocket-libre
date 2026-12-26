@@ -116,6 +116,7 @@ async def sync_new_recordings(
     from pocket_libre.commands import (
         PocketCommander,
         download_checked,
+        load_downloads,
         needs_download,
         save_recording,
     )
@@ -125,10 +126,15 @@ async def sync_new_recordings(
             raise RuntimeError("Authentication failed.")
         all_recs = await cmd.list_all_recordings()
 
-    new_recs = [
-        r for r in all_recs
-        if needs_download(out_root / r.date / f"{r.timestamp}.mp3")
-    ]
+    # One manifest read per date, and `r` so a recording that grew since it
+    # was downloaded is fetched again (issue #32).
+    manifests: dict[str, dict] = {}
+    new_recs = []
+    for r in all_recs:
+        if r.date not in manifests:
+            manifests[r.date] = load_downloads(out_root / r.date)
+        if needs_download(out_root / r.date / f"{r.timestamp}.mp3", r, manifests[r.date]):
+            new_recs.append(r)
     if not new_recs:
         return 0
 

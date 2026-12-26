@@ -100,16 +100,61 @@ class Recording:
 DOWNLOADS_FILE = ".downloads.json"
 
 
-def _downloads(directory: Path) -> dict:
+def _read_downloads(directory: Path) -> dict | None:
+    """The records in `directory`: {} if there are none, None if the file is
+    there but can't be read as records."""
     try:
-        entries = json.loads((directory / DOWNLOADS_FILE).read_text())
-    except (OSError, ValueError):
+        text = (directory / DOWNLOADS_FILE).read_text()
+    except FileNotFoundError:
         return {}
-    return entries if isinstance(entries, dict) else {}
+    except OSError:
+        return None
+    try:
+        entries = json.loads(text)
+    except ValueError:
+        return None
+    return entries if isinstance(entries, dict) else None
+
+
+def _downloads(directory: Path) -> dict:
+    """The records in `directory`, treating unreadable ones as none.
+
+    Readers err towards "no record", which never counts as a verified copy,
+    so an unreadable file keeps recordings rather than deleting them.
+    """
+    return _read_downloads(directory) or {}
+
+
+def load_downloads(directory) -> dict:
+    """The records in `directory`, to hand to needs_download() and
+    has_complete_copy() when checking several recordings in one folder.
+
+    Each of those reads the whole file when it isn't given one, so a caller
+    looping over a date's recordings would otherwise re-read it per file
+    (issue #32).
+    """
+    return _downloads(Path(directory))
 
 
 def _set_entry(path: Path, entry: dict) -> None:
-    entries = _downloads(path.parent)
+    entries = _read_downloads(path.parent)
+    if entries is None:
+        # Writing a fresh file here would drop every {"verified": false} mark
+        # in this folder, so those copies would never be downloaded again.
+        # Keep the bad file instead of silently replacing it (issue #32).
+        kept = path.parent / f"{DOWNLOADS_FILE}.corrupt"
+        try:
+            (path.parent / DOWNLOADS_FILE).replace(kept)
+            console.print(
+                f"[yellow]{path.parent / DOWNLOADS_FILE} could not be read; kept it as "
+                f"{kept.name}.[/yellow] [dim]Recordings it marked as unchecked will look "
+                "downloaded; delete the copies you want fetched again.[/dim]"
+            )
+        except OSError as e:
+            raise OSError(
+                f"{path.parent / DOWNLOADS_FILE} could not be read or moved aside: {e}"
+            ) from e
+        entries = {}
     entries[path.name] = entry
     # A temp name of its own: another process may be saving to this date too.
     # If both do, one record can be lost, which only keeps a recording. Opened
@@ -162,20 +207,50 @@ def save_recording(path, data: bytes, verified: bool, recording: Recording) -> N
         record_download(path, len(data), recording.duration_s)
 
 
-def needs_download(path) -> bool:
-    """True if `path` is missing, or holds a download marked unverified.
+def forget_download(path) -> None:
+    """If `path` already has a record, mark it unverified.
+
+    For a writer that puts unchecked bytes at a path that may hold a
+    recorded copy (`download --output` into the library). Leaving the old
+    {size, duration_s} attached would let `delete` treat the new file as a
+    verified copy of the recording (issue #32). Does nothing where there is
+    no record, so it leaves no manifest in an arbitrary directory.
+    """
+    path = Path(path)
+    if isinstance(_downloads(path.parent).get(path.name), dict):
+        mark_unverified(path)
+
+
+def needs_download(path, listed: "Recording | None" = None,
+                   entries: dict | None = None) -> bool:
+    """True if `path` is missing, or holds a download marked unverified, or
+    holds one recorded against a different duration than `listed` has now.
 
     A file without any record (one from before records were kept) counts as
-    downloaded, as it always has.
+    downloaded, as it always has. Pass `entries` from load_downloads() to
+    check several recordings in one folder without re-reading the file.
     """
     path = Path(path)
     if not path.exists():
         return True
-    entry = _downloads(path.parent).get(path.name)
-    return isinstance(entry, dict) and entry.get("verified") is False
+    if entries is None:
+        entries = _downloads(path.parent)
+    entry = entries.get(path.name)
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("verified") is False:
+        return True
+    if listed is not None:
+        # The recording grew after it was downloaded, or its name was reused:
+        # has_complete_copy() rightly refuses to delete it, so without this
+        # the device's copy is stuck there forever (issue #32).
+        duration_s = entry.get("duration_s")
+        if isinstance(duration_s, int) and duration_s != listed.duration_s:
+            return True
+    return False
 
 
-def has_complete_copy(path, listed: Recording) -> bool:
+def has_complete_copy(path, listed: Recording, entries: dict | None = None) -> bool:
     """True if `path` is a verified download of the recording the device lists
     now as `listed`.
 
@@ -185,10 +260,14 @@ def has_complete_copy(path, listed: Recording) -> bool:
     without a record (downloaded before records were kept, which older
     versions may have saved cut short, or put there by something else) never
     counts, whatever its size. Deleting from the device can't be undone, so
-    this errs towards keeping recordings.
+    this errs towards keeping recordings. Pass `entries` from
+    load_downloads() to check several recordings in one folder without
+    re-reading the file.
     """
     path = Path(path)
-    entry = _downloads(path.parent).get(path.name)
+    if entries is None:
+        entries = _downloads(path.parent)
+    entry = entries.get(path.name)
     if not isinstance(entry, dict):
         return False
     size, duration_s = entry.get("size"), entry.get("duration_s")
@@ -217,7 +296,8 @@ def is_valid_session_key(key: str) -> bool:
 _PREFERRED_BEARER_ADDRESSES: set[str] = set()
 
 
-async def _prefer_le_bearer(address: str) -> None:
+async def _prefer_le_bearer(address: str, *, retry: bool = False,
+                            timeout: float = 6) -> None:
     """Tell BlueZ to use its LE bearer instead of trying BR/EDR first.
 
     BlueZ's generic ``Device1.Connect`` call can choose the Classic Bluetooth
@@ -228,15 +308,16 @@ async def _prefer_le_bearer(address: str) -> None:
 
     This is deliberately best effort: the command is Linux/BlueZ-specific and
     older BlueZ versions may not expose the preference. BlueZ keeps the
-    preference, so only attempt it once per address in this process.
+    preference, so only attempt it once per address in this process unless
+    the current scan showed that the preference property is absent.
     """
     if sys.platform != "linux":
         return
-    if address in _PREFERRED_BEARER_ADDRESSES:
+    if not retry and address in _PREFERRED_BEARER_ADDRESSES:
         return
     _PREFERRED_BEARER_ADDRESSES.add(address)
 
-    await _bluez_command("bluetoothctl", "--timeout", "5", "bearer", address, "le", timeout=6)
+    await _bluez_command("bluetoothctl", "--timeout", "5", "bearer", address, "le", timeout=timeout)
 
 
 async def _bluez_command(*args: str, timeout: float) -> bool:
@@ -257,10 +338,18 @@ async def _bluez_command(*args: str, timeout: float) -> bool:
             await process.wait()
 
 
-async def _prepare_le_connection(address: str, details: object) -> None:
-    """Use the scanned adapter for BlueZ versions with per-bearer Connect."""
-    if sys.platform != "linux":
-        return
+async def _prepare_le_connection(address: str, details: object,
+                                 timeout: float = 20.0) -> str | None:
+    """Try the scanned LE bearer, returning its path when preconnected.
+
+    The optional helpers share at most six seconds before Bleak starts. Give
+    the direct call at most four so a failed attempt leaves time for fallback.
+    """
+    if sys.platform != "linux" or timeout <= 0:
+        return None
+    budget = min(6.0, timeout)
+    deadline = time.monotonic() + budget
+    retry = False
     # On BlueZ 5.88 bluetoothctl bearer can exit 0 despite UnknownProperty.
     # Connect the LE bearer directly and let Bleak adopt the connection.
     # Unlike a preference, a connection must be made again after disconnect.
@@ -269,12 +358,29 @@ async def _prepare_le_connection(address: str, details: object) -> None:
         props = details.get("props") or {}
         if (isinstance(path, str) and path.startswith("/org/bluez/")
                 and "PreferredBearer" not in props):
+            if props.get("Connected"):
+                # Let Bleak adopt an existing connection as usual.
+                return None
+            retry = True
             if await _bluez_command(
-                "busctl", "--system", "--timeout=12", "call", "org.bluez",
-                path, "org.bluez.Bearer.LE1", "Connect", timeout=13,
+                "busctl", "--system", "--timeout=4", "call", "org.bluez",
+                path, "org.bluez.Bearer.LE1", "Connect", timeout=budget * 2 / 3,
             ):
-                return
-    await _prefer_le_bearer(address)
+                return path
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        # A missing preference is evidence that a cached attempt is not
+        # sufficient. Try again on this connection, even if it once exited 0.
+        await _prefer_le_bearer(address, retry=retry, timeout=remaining)
+    return None
+
+
+async def _disconnect_le_bearer(path: str) -> None:
+    """Best-effort cleanup for a bearer we connected before Bleak adopted it."""
+    await _bluez_command(
+        "busctl", "--system", "--timeout=3", "call", "org.bluez",
+        path, "org.bluez.Bearer.LE1", "Disconnect", timeout=4,
+    )
 
 
 class PocketCommander:
@@ -284,6 +390,7 @@ class PocketCommander:
         self.address = address
         self.timeout = timeout
         self.client: BleakClient | None = None
+        self._preconnected_path: str | None = None
         self._responses: list[str] = []
         self._response_event = asyncio.Event()
         self._audio_data = bytearray()
@@ -309,6 +416,27 @@ class PocketCommander:
         self._block_tail: bytes | None = None
         self._max_packet = 0
 
+    async def _subscribe(self, char: str, callback, attempts: int = 3) -> None:
+        """start_notify, retried on a connection that is still up.
+
+        On Windows this intermittently fails with a WinRT error on a link
+        that is otherwise fine — "object was closed" (-2147483629) or
+        "operation canceled" (-2147023673) — and an immediate retry
+        succeeds. Seen across adapters, most often on Realtek ones
+        (issue #49). A client that has actually dropped raises straight
+        through, so a real failure is not retried three times.
+        """
+        for attempt in range(1, attempts + 1):
+            try:
+                await self.client.start_notify(char, callback)
+                return
+            except Exception as e:
+                if attempt == attempts or not getattr(self.client, "is_connected", True):
+                    raise
+                console.print(f"[dim]Subscribing to notifications failed ({e}); "
+                              f"retrying ({attempt}/{attempts - 1})...[/dim]")
+                await asyncio.sleep(0.5)
+
     async def __aenter__(self):
         # Scan first to ensure the device is discovered by CoreBluetooth
         from bleak import BleakScanner
@@ -320,28 +448,49 @@ class PocketCommander:
                 f"Device {self.address} not found. "
                 "Make sure it's awake (press the button) and nearby."
             )
-        await _prepare_le_connection(self.address, device.details)
+        self._preconnected_path = await _prepare_le_connection(
+            self.address, device.details, self.timeout
+        )
         self._disconnected = False
-        self.client = BleakClient(
-            device,
-            timeout=self.timeout,
-            disconnected_callback=self._on_disconnect,
-        )
-        await self.client.connect()
+        self.client = None
+        try:
+            self.client = BleakClient(
+                device,
+                timeout=self.timeout,
+                disconnected_callback=self._on_disconnect,
+            )
+            await self.client.connect()
 
-        # Subscribe to command responses
-        await self.client.start_notify(
-            CMD_NOTIFY_CHAR, self._on_response
-        )
-        return self
-
-    async def __aexit__(self, *args):
-        if self.client and self.client.is_connected:
+            # Subscribe to command responses
+            await self._subscribe(CMD_NOTIFY_CHAR, self._on_response)
+        except BaseException:
+            # An exception in __aenter__ never invokes __aexit__. Preserve
+            # the original failure while cleaning up the link we opened.
             try:
-                await self.client.stop_notify(CMD_NOTIFY_CHAR)
+                await self._close_connection()
             except Exception:
                 pass
-            await self.client.disconnect()
+            raise
+        return self
+
+    async def _close_connection(self):
+        path, self._preconnected_path = self._preconnected_path, None
+        try:
+            if self.client and self.client.is_connected:
+                try:
+                    await self.client.stop_notify(CMD_NOTIFY_CHAR)
+                except Exception:
+                    pass
+                await self.client.disconnect()
+                path = None
+        finally:
+            if path is not None:
+                # Bleak may not regard the link as connected if adopting it
+                # failed; BlueZ still knows the bearer we opened.
+                await _disconnect_le_bearer(path)
+
+    async def __aexit__(self, *args):
+        await self._close_connection()
 
     def _on_disconnect(self, client: BleakClient):
         self._disconnected = True
@@ -426,7 +575,7 @@ class PocketCommander:
         with MCU&OFF. The WiFi switch (APP&U&WIFI) needs a running Bluetooth
         transfer to switch, so the WiFi path subscribes and discards.
         """
-        await self.client.start_notify(AUDIO_NOTIFY_CHAR, self._discard_audio)
+        await self._subscribe(AUDIO_NOTIFY_CHAR, self._discard_audio)
 
     async def stop_audio_sink(self) -> None:
         try:
@@ -695,7 +844,7 @@ class PocketCommander:
         self._block_fill = 0
         self._block_tail = None
         self._max_packet = 0
-        await self.client.start_notify(AUDIO_NOTIFY_CHAR, self._on_audio)
+        await self._subscribe(AUDIO_NOTIFY_CHAR, self._on_audio)
 
         # Request the file
         cmd = f"U&{recording.date}&{recording.timestamp}"
@@ -875,8 +1024,9 @@ async def download_checked(
     Returns (MP3 bytes trimmed to the sync word, verified), or (b"", False)
     on total failure. Verified means the device announced a size and exactly
     that many bytes arrived; only then may the size be recorded for deleting
-    (save_recording). An attempt without an announced size is retried; if
-    every attempt lacks one, the last data is returned unverified.
+    (save_recording). An attempt that announced no size, or delivered more
+    than it announced, is retried; if every attempt does, the last data is
+    returned unverified.
     """
     from pocket_libre.protocol import MP3_SYNC_WORD
 
@@ -904,11 +1054,24 @@ async def download_checked(
                 # it is checked against what arrived, not what was kept.
                 expected_size = cmd.last_expected_size
                 received = cmd.last_received_size
-                if cmd._disconnected or received < expected_size:
-                    console.print(
-                        f"[yellow]Incomplete transfer: {received:,} of "
-                        f"{expected_size:,} bytes[/yellow]"
-                    )
+                if cmd._disconnected or (expected_size > 0 and received != expected_size):
+                    # More than announced is as wrong as less: the extra bytes
+                    # are unaccounted for, so the copy can't be verified. It
+                    # used to be returned unverified at once, which left every
+                    # later sync and watch poll downloading it again and
+                    # re-running transcription (issue #32).
+                    if 0 < expected_size < received:
+                        what = (f"Oversized transfer: {received:,} bytes for an announced "
+                                f"{expected_size:,}")
+                        # Kept as a last resort, like an unannounced size
+                        # below: the audio is probably fine, it just can't be
+                        # verified. Trimmed here because the trim below is
+                        # only reached by a transfer that checked out.
+                        start = data.find(MP3_SYNC_WORD)
+                        unverified = data[start:] if start > 0 else data
+                    else:
+                        what = f"Incomplete transfer: {received:,} of {expected_size:,} bytes"
+                    console.print(f"[yellow]{what}[/yellow]")
                     continue
 
                 # Checked against the raw transfer, before the trim below.
