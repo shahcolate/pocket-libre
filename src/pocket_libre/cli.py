@@ -695,7 +695,9 @@ def list_recordings(ctx, address: str | None, session_key: str | None, date: str
 
             total_files = 0
             for d in dates:
-                recs = await cmd.list_files(d)
+                recs = await cmd.list_files_complete(d)
+                if recs is None:
+                    recs = await cmd.list_files(d)
                 for r in recs:
                     total_files += 1
                     mins, secs = divmod(max(r.duration_s, 0), 60)
