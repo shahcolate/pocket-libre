@@ -581,7 +581,7 @@ class WifiSession:
             version = await self.cmd.request("WF", "WF", timeout=5.0)
             if not version:
                 raise WifiTransferError("Could not identify the WiFi firmware.")
-            self.framed_audio = version.strip().upper() in ("V3", "V11")
+            self.framed_audio = version.strip().upper() in ("V3", "V11", "V12")
             if not self.framed_audio:
                 self.log(f"Unverified WiFi firmware {version.strip()!r} for the prefixed "
                          "status; using the raw transfer path. Verify the download.")

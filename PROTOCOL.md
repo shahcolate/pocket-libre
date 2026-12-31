@@ -410,6 +410,10 @@ rollover at 65,536 frames (about 33 MB of audio with full-size frames)
 and large transfers have not been checked on hardware. The 22,070-byte
 recording also matched after upgrading the radio to V11.
 Query the version after joining since the previous version may be cached.
+**Main 1.8.9 with WiFi V12** frames the audio the same way: with V12 read as
+framed, one recording transferred over WiFi matched its Bluetooth download
+byte for byte. A second transfer failed when the access point restarted
+("device never reported a client"); that was not looked into.
 Other radio versions retain the raw transfer path, with a diagnostic
 when a prefixed joined status was seen; their framing is not established.
 A reset during a framed transfer fails the transfer rather than draining
