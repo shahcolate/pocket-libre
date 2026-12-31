@@ -892,7 +892,7 @@ def audio_frames(audio):
     return bytes(frames)
 
 
-@pytest.mark.parametrize("version", ["V3", "V11", "V9"])
+@pytest.mark.parametrize("version", ["V3", "V11", "V12", "V9"])
 async def test_prefixed_status_session(tmp_path, version):
     class PrefixedDevice(FakeDevice):
         async def handle(self, command):
@@ -900,7 +900,7 @@ async def test_prefixed_status_session(tmp_path, version):
                 self.reply(f"MCU&WIFIS&0&{self.status}")
             elif command == "WF":
                 self.reply(f"MCU&WF&{version}")
-            elif command == "U&WIFI" and version in ("V3", "V11"):
+            elif command == "U&WIFI" and version in ("V3", "V11", "V12"):
                 self.staged = audio_frames(self.staged)
                 await super().handle(command)
             else:
@@ -912,7 +912,7 @@ async def test_prefixed_status_session(tmp_path, version):
     messages = []
     async with session_for(device, FakeHostWifi(device), ready_timeout=2, log=messages.append) as session:
         result = await session.download(Recording("2026-10-03", ts, 0), target)
-    assert result.marker_ok is (None if version in ("V3", "V11") else True)
+    assert result.marker_ok is (None if version in ("V3", "V11", "V12") else True)
     assert target.read_bytes() == device.files[ts]
     assert any("Unverified WiFi firmware" in msg and version in msg for msg in messages) == (version == "V9")
 
